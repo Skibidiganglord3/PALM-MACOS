@@ -9,7 +9,7 @@
 namespace ba {
 struct Peak { double time=0, strength=0, low=0, mid=0, high=0; };
 struct Analysis { double duration=0, bpm=120, phase=0, confidence=0; std::vector<Peak> peaks; std::vector<double> beats; double leadIn=0; };
-Analysis analyse(const std::vector<float>& mono, double sampleRate,bool modern=true,bool consensus=true,bool reworked=false);
+Analysis analyse(const std::vector<float>& mono, double sampleRate,bool modern=true,bool consensus=true,bool reworked=false,bool adaptiveV5=false);
 struct TempoFit {double bpm=120,phase=0,score=0,support=0;bool accepted=false;};
 TempoFit verifyTempoReference(const Analysis&,double bpm);
 std::string youtubeVideoId(const std::string& url);

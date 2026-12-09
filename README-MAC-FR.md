@@ -1,3 +1,5 @@
+> Mise a jour 0.4.0 BETA : lire README-ADAPTIVE-BPM.txt en priorite. Le document ci-dessous decrit la base 0.3.9, avant le nouveau moteur et les correctifs.
+
 # PALM SAMPLING ENGINE 0.3.9 — macOS port (candidat)
 
 Ce ZIP est le projet source complet adapté depuis 0.3.9 OBS Capture, pas un PKG compilé. Il ne modifie pas ton dossier Windows. Il inclut un générateur de PKG natif et un workflow GitHub Actions pour les deux architectures. Le moteur audio Core.cpp/Core.h et les tests historiques sont identiques à la version Windows.

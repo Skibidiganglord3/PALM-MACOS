@@ -28,3 +28,21 @@ jobs:
           name: PALM-macOS-${{ matrix.arch }}
           path: dist/*.pkg
           if-no-files-found: error
+      - name: Archive compiled plug-ins (if available)
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          src="build-mac-${{ matrix.arch }}/plugin/BASample_artefacts/Release"
+          if [[ -d "$src/VST3" && -d "$src/AU" ]]; then
+            mkdir -p dist
+            ditto -c -k --sequesterRsrc --keepParent "$src/VST3" "dist/PALM-VST3-${{ matrix.arch }}.zip"
+            ditto -c -k --sequesterRsrc --keepParent "$src/AU" "dist/PALM-AU-${{ matrix.arch }}.zip"
+          fi
+      - name: Upload compiled plug-ins
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: PALM-Plugins-${{ matrix.arch }}
+          path: dist/PALM-*.zip
+          if-no-files-found: warn

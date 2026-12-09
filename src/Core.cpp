@@ -129,7 +129,68 @@ static TempoFit chooseClock(const Analysis& a,double prior){
 }
 TempoFit verifyTempoReference(const Analysis& a,double bpm){auto f=pulseFit(a,bpm);auto best=chooseClock(a,a.bpm);double ratio=bpm/std::max(1.,best.bpm);bool octave=std::abs(ratio-2)<.03||std::abs(ratio-.5)<.015;f.accepted=a.beats.empty()&&f.score>=.48&&f.support>=.35&&f.score>=best.score-(octave?.10:.035)&& (octave||std::abs(bpm-best.bpm)<=.5);return f;}
 
-Analysis analyse(const std::vector<float>& x,double sr,bool modern,bool consensus,bool reworked){
+// Additional locally normalized, multiband tracking for weak fixed-clock fits.
+// Candidate paths use actual onset timestamps, with penalties for missing beats
+// and abrupt period changes. Replace an existing grid only on strong improvement.
+static bool trackMultiband(Analysis& a){
+ if(a.duration<8||a.peaks.size()<16)return false;
+ if(a.beats.empty()&&a.bpm>=90&&pulseFit(a,a.bpm).score>.74)return false;
+ struct Node{double t,w,period=0,score=0;int prev=-1,skip=1,n=1;};
+ std::vector<Node> nodes;
+ for(size_t i=0;i<a.peaks.size();){size_t j=i+1;double begin=a.peaks[i].time;
+  while(j<a.peaks.size()&&a.peaks[j].time<begin+8)++j;
+  double lo=0,mid=0;for(size_t k=i;k<j;++k){lo=std::max(lo,a.peaks[k].low);mid=std::max(mid,a.peaks[k].mid);}
+  for(size_t k=i;k<j;++k){const auto& p=a.peaks[k];double l=lo>.012?p.low/lo:0,m=mid>.012?p.mid/mid:0;
+   double w=std::max(l,.85*m);if(w<.28||p.low+.6*p.mid<.014)continue;
+   if(!nodes.empty()&&p.time-nodes.back().t<.075){if(w>nodes.back().w)nodes.back()={p.time,w};}else nodes.push_back({p.time,w});}
+  i=j;
+ }
+ if(nodes.size()<12||nodes.size()>15000)return false;
+ std::vector<double> bestMap;double bestRank=0,bestPeriod=0,bestSupport=0;
+ for(double bpm=48;bpm<=210;bpm+=2){double nominal=60/bpm;
+  auto v=nodes;int end=-1;double best=0;
+  for(size_t i=0;i<v.size();++i){auto& q=v[i];q.score=q.w;q.period=nominal;
+   for(int j=int(i)-1;j>=0;--j){const auto& p=v[j];double gap=q.t-p.t;if(gap>nominal*3.75)break;if(gap<nominal*.70)continue;
+    int n=int(std::round(gap/p.period));if(n<1||n>3)continue;double d=gap/n;
+    if(d<nominal*.72||d>nominal*1.30||std::abs(d/p.period-1)>.23)continue;
+    double err=std::log(d/p.period);double val=p.score+q.w-.20-.60*(n-1)-9*err*err;
+    if(val>q.score){q.score=val;q.prev=j;q.skip=n;q.period=.62*p.period+.38*d;q.n=p.n+1;}
+   }
+   if(q.score>best){best=q.score;end=int(i);}
+  }
+  if(end<0||v[end].n<12)continue;
+  std::vector<int> path;for(int k=end;k>=0;k=v[k].prev)path.push_back(k);std::reverse(path.begin(),path.end());
+  double span=v[path.back()].t-v[path.front()].t,active=nodes.back().t-nodes.front().t;
+  if(span<active*.82||span<8)continue;
+  std::vector<double> map{v[path.front()].t};double mass=v[path.front()].w;
+  for(size_t k=1;k<path.size();++k){auto& q=v[path[k]];double t=map.back(),d=(q.t-t)/q.skip;for(int n=1;n<=q.skip;++n)map.push_back(t+n*d);mass+=q.w;}
+  double support=double(path.size())/map.size();if(support<.79)continue;
+  double avg=span/(map.size()-1);if(avg<.27||avg>1.25)continue;
+  double hit=0,total=0;for(const auto& q:nodes){if(q.t<map.front()||q.t>map.back())continue;auto it=std::lower_bound(map.begin(),map.end(),q.t);double d=it==map.end()?1e9:std::abs(*it-q.t);if(it!=map.begin())d=std::min(d,std::abs(*std::prev(it)-q.t));total+=q.w;if(d<.045)hit+=q.w;}
+  double rank=(.62*(mass/map.size())*support+.38*hit/std::max(1e-9,total))*(span/active)-.06*std::abs(std::log2((60/avg)/a.bpm));
+  if(rank>bestRank){bestRank=rank;bestMap=std::move(map);bestPeriod=avg;bestSupport=support;}
+ }
+ if(bestMap.size()<12||bestRank<.38)return false;
+ auto coverage=[&](const std::vector<double>& map,double p,double phase){double hits=0,total=0;
+  for(const auto& q:nodes){if(q.t<bestMap.front()||q.t>bestMap.back())continue;double d;
+   if(map.empty())d=std::abs(std::remainder(q.t-phase,p));else{auto it=std::lower_bound(map.begin(),map.end(),q.t);d=it==map.end()?1e9:std::abs(*it-q.t);if(it!=map.begin())d=std::min(d,std::abs(*std::prev(it)-q.t));}
+   total+=q.w;if(d<.045)hits+=q.w;
+  }return hits/std::max(1e-9,total);};
+ double old=coverage(a.beats,60/a.bpm,a.phase),fresh=coverage(bestMap,bestPeriod,bestMap.front());
+ if(fresh<.50||fresh<old+.15)return false;
+ const double ratio=60/(bestPeriod*a.bpm);
+ if(ratio>1.6&&(a.bpm>=90||fresh<.8||bestSupport<.9))return false;
+ if(ratio<.75)return false;
+ double sx=0,sy=0,sxx=0,sxy=0,n=double(bestMap.size());for(size_t k=0;k<bestMap.size();++k){sx+=k;sy+=bestMap[k];sxx+=double(k)*k;sxy+=k*bestMap[k];}
+ double p=(n*sxy-sx*sy)/(n*sxx-sx*sx),phase=(sy-p*sx)/n;if(p<=0||!std::isfinite(p))return false;
+ std::vector<double> errors;for(size_t k=0;k<bestMap.size();++k)errors.push_back(std::abs(bestMap[k]-phase-k*p));std::sort(errors.begin(),errors.end());
+ a.bpm=60/p;a.confidence=std::clamp(.45+.35*bestSupport*fresh,0.,.85);
+ if(errors[errors.size()*8/10]<.022){a.phase=std::fmod(phase,p);if(a.phase<0)a.phase+=p;a.beats.clear();}
+ else {a.phase=bestMap.front();a.beats=std::move(bestMap);}
+ return true;
+}
+
+Analysis analyse(const std::vector<float>& x,double sr,bool modern,bool consensus,bool reworked,bool adaptiveV5){
     Analysis a; if(!std::isfinite(sr)||sr<1000||x.empty()) return a; a.duration=x.size()/sr;
     // Multiband onset novelty: bass/kick, melodic/vocal body, bright attacks.
     // Causal two-pole low-pass reduces hi-hat leakage into the kick band.
@@ -252,6 +313,7 @@ Analysis analyse(const std::vector<float>& x,double sr,bool modern,bool consensu
          (a.beats.empty()||fit.score>=.82)) {a.bpm=fit.bpm;a.phase=fit.phase;a.beats.clear();a.confidence=std::max(.5,fit.score);}
       else if(a.beats.empty()&&fit.score<.36)a.confidence=std::min(a.confidence,.14);
     }
+    if(adaptiveV5)trackMultiband(a);
     return a;
 }
 void Session::reset(Analysis a){a_=std::move(a);State s;s.bpm=a_.bpm;s.phase=a_.phase;s.adaptive=a_.beats.size()>1;history_={s};cursor_=0;seen_.clear();rng_.seed(0xBA501u);}
