@@ -1,0 +1,9 @@
+PALM Sampling Engine macOS build candidate / third-party review before distribution
+JUCE 8.0.8: https://github.com/juce-framework/JUCE (AGPLv3 or commercial licensing; choose a valid license for PALM distribution).
+ONNX Runtime 1.22.0: MIT; https://github.com/microsoft/onnxruntime ; SDK notices copied when available.
+HTDemucs model downloaded separately: https://huggingface.co/Healthykid/htdemucs-onnx ; verify model license and upstream Demucs terms before commercial release.
+FFmpeg with libx264: GPL components; https://ffmpeg.org/legal.html ; https://code.videolan.org/videolan/x264 . Homebrew build dependencies: https://github.com/Homebrew/homebrew-core . Collect exact corresponding source, build configuration and license notices for every redistributed dependency before public release.
+yt-dlp standalone: https://github.com/yt-dlp/yt-dlp ; release contains bundled third-party components; check release licenses and source obligations.
+Deno: https://github.com/denoland/deno ; MIT and third-party licenses.
+VST3: https://github.com/steinbergmedia/vst3sdk ; review applicable SDK license/branding.
+This inventory is not a completed legal compliance audit. Do not distribute the candidate publicly before reviewing redistribution obligations.

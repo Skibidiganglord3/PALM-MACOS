@@ -1,0 +1,5 @@
+#include "WavInput.h"
+#include <iostream>
+#include <cassert>
+using namespace ba_stems;
+int main(){auto p=std::filesystem::temp_directory_path()/"palm-wavtest-026.wav";{std::ofstream f(p,std::ios::binary);auto u32=[&](uint32_t v){for(int i=0;i<4;i++)f.put(char(v>>(8*i)));};auto u16=[&](uint16_t v){for(int i=0;i<2;i++)f.put(char(v>>(8*i)));};f.write("RIFF",4);u32(36+8*1000);f.write("WAVEfmt ",8);u32(16);u16(3);u16(2);u32(44100);u32(352800);u16(8);u16(32);f.write("data",4);u32(8*1000);for(int i=0;i<1000;++i){float pair[]{float(i)/1000,-float(i)/1000};f.write(reinterpret_cast<char*>(pair),8);}}try{WavInput wav(p);if(wav.frames()!=1000)return 1;std::vector<float>b;wav.read(499,101,b);if(b.size()!=202||b.front()!=.499f||b[201]!=-.599f)return 2;wav.read(0,1,b);if(b[0]!=0||b[1]!=0)return 3;bool rejected=false;try{wav.read(999,2,b);}catch(...){rejected=true;}if(!rejected)return 4;}catch(...){return 5;}std::filesystem::remove(p);std::cout<<"PASS: bounded WAV reads and seek, stereo values, out-of-range rejection\n";}
