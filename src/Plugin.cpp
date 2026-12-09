@@ -81,10 +81,9 @@ static void readStems(Media& target,const File& folder,int mask,int length,const
   if(disk.getSize()==bytes){track->file=disk;track->temporary=false;track->map=std::make_unique<MemoryMappedFile>(disk,MemoryMappedFile::readOnly);if(track->map->getData()&&track->map->getSize()==(size_t)bytes){tracks[k]=std::move(track);continue;}track->map.reset();track->temporary=true;}
   track->file=scratch.getChildFile("pcm-"+Uuid().toString()+".raw");
   {FileOutputStream writer(track->file,65536);if(!writer.openedOk())throw std::runtime_error("Cannot create stem PCM cache");AudioBuffer<float> src(2,(int)std::ceil(block*ratio)+4);
-   for(int c=0;c<2;++c)for(int j=0;j<length;j+=block){int count=std::min(block,length-j);int64 first=(int64)std::floor(j*ratio),last=(int64)std::floor((j+count-1)*ratio)+1;int n=(int)std::max<int64>(0,std::min<int64>(rd->lengthInSamples-first,last-first+1));src.clear();if(n>0&&!rd->read(&src,0,n,first,true,true))throw std::runtime_error("Stem decode failed");auto* in=src.getReadPointer(rd->numChannels==1?0:c);for(int i=0;i<count;++i){double pos=(j+i)*ratio-first;int at=(int)pos;out[i]=at>=n?0.f:in[at]+(in[std::min(at+1,n-1)]-in[at])*(float)(pos-at);if(!std::isfinite(out[i]))throw std::runtime_error("Invalid stem sample");}if(!writer.write(out.data(),(size_t)count*sizeof(float)))throw std::runtime_error("Stem PCM write failed");}
+   for(int c=0;c<2;++c)for(int j=0;j<length;j+=block){int count=std::min(block,length-j);int64 first=(int64)std::floor(j*ratio),last=(int64)std::floor((j+count-1)*ratio)+1;int n=(int)std::max<int64>(0,std::min<int64>(rd->lengthInSamples-first,last-first+1));src.clear();if(n>0&&!rd->read(&src,0,n,first,true,true))throw std::runtime_error("Stem decode failed");auto* in=src.getReadPointer(rd->numChannels==1?0:c);if(ratio==1.0&&n>=count){for(int i=0;i<count;++i){out[i]=in[i];if(!std::isfinite(out[i]))throw std::runtime_error("Invalid stem sample");}}else for(int i=0;i<count;++i){double pos=(j+i)*ratio-first;int at=(int)pos;out[i]=at>=n?0.f:in[at]+(in[std::min(at+1,n-1)]-in[at])*(float)(pos-at);if(!std::isfinite(out[i]))throw std::runtime_error("Invalid stem sample");}if(!writer.write(out.data(),(size_t)count*sizeof(float)))throw std::runtime_error("Stem PCM write failed");}
    writer.flush();if(writer.getStatus().failed())throw std::runtime_error("Stem PCM flush failed");}
-  // Keep a reusable PCM cache only beside persistent stem WAVs. Never replace a mapped file.
-  if(folder.isAChildOf(mediaStore())&&!disk.exists()){auto staged=disk.getSiblingFile("pcm-stage-"+Uuid().toString()+".tmp");if(track->file.copyFileTo(staged)&&staged.getSize()==bytes&&!disk.exists()&&staged.moveFileTo(disk)){track->file.deleteFile();track->file=disk;track->temporary=false;}staged.deleteFile();}
+  // New planar PCM is temporary; persistent WAVs remain the project source.
   track->map=std::make_unique<MemoryMappedFile>(track->file,MemoryMappedFile::readOnly);if(!track->map->getData()||track->map->getSize()!=(size_t)length*2*sizeof(float))throw std::runtime_error("Stem PCM mapping failed");tracks[k]=std::move(track);
  }target.stems=std::move(tracks);target.mask=mask&15;target.hasStems=true;
 }
@@ -152,10 +151,10 @@ public:
     m->bpmQuery=embeddedBpmTitle(rd.get());if(saved){std::lock_guard<std::mutex> g(mu);if(lastRestoredState){auto title=cleanBpmTitle(lastRestoredState->getStringAttribute("bpmQuery"));if(title.isNotEmpty())m->bpmQuery=title;}}if(file.isAChildOf(store)&&file.getParentDirectory().getFileName().startsWith("youtube-")){auto t=file.getSiblingFile("title.txt");if(t.existsAsFile()&&t.getSize()<16384){auto title=cleanBpmTitle(t.loadFileAsString());if(title.isNotEmpty())m->bpmQuery=title;}}
     const bool onlineCompact=file.isAChildOf(store)&&file.getParentDirectory().getFileName().startsWith("youtube-")&&file.getFileName().startsWith("compact-1080-")&&file.hasFileExtension("mp4");
     auto decodedCache=cache!=File()?cache.getChildFile("audio.wav"):File();if(!video&&decodedCache.existsAsFile()){if(auto* cachedReader=fm.createReaderFor(decodedCache))rd.reset(cachedReader);}
-    if(video||!rd){auto wav=m->folder.getChildFile("audio.wav");auto cached=cache!=File()?cache.getChildFile("audio.wav"):File();if(cached.existsAsFile())rd.reset(fm.createReaderFor(cached));if(!cached.existsAsFile()||!rd||rd->lengthInSamples<2){if(!ffmpeg({"-nostdin","-hide_banner","-loglevel","error","-y","-threads","2","-i",file.getFullPathName(),"-map","0:a:0","-vn","-ac","2","-ar","44100","-t","300","-c:a","pcm_s16le",wav.getFullPathName()},120000))throw std::runtime_error("FFmpeg import failed - ENGINES / Install video engine, then reopen");rd.reset(fm.createReaderFor(wav));if(rd&&!onlineCompact&&cached!=File()&&!cached.exists()){auto stage=cache.getChildFile("audio-"+Uuid().toString()+".tmp");if(wav.copyFileTo(stage)&&stage.getSize()==wav.getSize()&&!cached.exists())stage.moveFileTo(cached);stage.deleteFile();}}}
+    if(video||!rd){auto wav=m->folder.getChildFile("audio.wav");auto cached=cache!=File()?cache.getChildFile("audio.wav"):File();if(cached.existsAsFile())rd.reset(fm.createReaderFor(cached));if(!cached.existsAsFile()||!rd||rd->lengthInSamples<2){if(!ffmpeg({"-nostdin","-hide_banner","-loglevel","error","-y","-threads","2","-i",file.getFullPathName(),"-map","0:a:0","-vn","-ac","2","-ar","44100","-t","300","-c:a","pcm_s16le",wav.getFullPathName()},120000))throw std::runtime_error("FFmpeg import failed - ENGINES / Install video engine, then reopen");rd.reset(fm.createReaderFor(wav));}}
     if(m->bpmQuery.isEmpty())m->bpmQuery=embeddedBpmTitle(rd.get());if(m->bpmQuery.isEmpty())m->bpmQuery=cleanBpmTitle(file.getFileNameWithoutExtension());
-    if(!rd||rd->sampleRate<1000||rd->sampleRate>192000||rd->lengthInSamples<2)throw std::runtime_error("Unsupported or empty audio");m->rate=rd->sampleRate;int length=(int)std::min<int64>(rd->lengthInSamples,(int64)(m->rate*300));m->audio.setSize(2,length);if(!rd->read(&m->audio,0,length,0,true,true))throw std::runtime_error("Audio decode failed");if(rd->numChannels==1)m->audio.copyFrom(1,0,m->audio,0,0,length);if(!video&&cache!=File()&&!file.hasFileExtension("wav;aiff;aif")&&!decodedCache.exists()){auto tmp=cache.getChildFile("decoded-"+Uuid().toString()+".wav");if(writeFloatWav(tmp,m->audio,m->rate)&&!decodedCache.exists())tmp.moveFileTo(decodedCache);tmp.deleteFile();}
-    if(onlineCompact){rd.reset();m->folder.getChildFile("audio.wav").deleteFile();}
+    if(!rd||rd->sampleRate<1000||rd->sampleRate>192000||rd->lengthInSamples<2)throw std::runtime_error("Unsupported or empty audio");m->rate=rd->sampleRate;int length=(int)std::min<int64>(rd->lengthInSamples,(int64)(m->rate*300));m->audio.setSize(2,length);if(!rd->read(&m->audio,0,length,0,true,true))throw std::runtime_error("Audio decode failed");if(rd->numChannels==1)m->audio.copyFrom(1,0,m->audio,0,0,length);
+    rd.reset();m->folder.getChildFile("audio.wav").deleteFile();
     // Analysis at ~12 kHz. Downsample by averaging; never on the audio callback.
     const char* analysisName=analysisVersion>=5?"analysis-v5.xml":analysisVersion>=4?"analysis-v4.xml":analysisVersion>=3?"analysis-v3.xml":"analysis.xml";ba::Analysis a;bool analysisHit=cache!=File()&&readAnalysis(cache.getChildFile(analysisName),*m,a,length/m->rate);if(!analysisHit){a=analyseAudio(m->audio,m->rate,analysisVersion);auto* l=m->audio.getReadPointer(0);auto* r=m->audio.getReadPointer(1);
     m->overview.resize(1200);m->bands.resize(1200);float low=0,mid=0;float lowA=1-std::exp(-2*3.14159265*180/m->rate),midA=1-std::exp(-2*3.14159265*2200/m->rate);for(int i=0;i<1200;++i){int begin=(int)((int64)i*length/1200),end=(int)((int64)(i+1)*length/1200);float peak=0;for(int j=begin;j<end;++j){peak=std::max(peak,std::max(std::abs(l[j]),std::abs(r[j])));float x=(l[j]+r[j])*.5f;low+=lowA*(x-low);mid+=midA*(x-mid);m->bands[i][0]+=low*low;m->bands[i][1]+=(mid-low)*(mid-low);m->bands[i][2]+=(x-mid)*(x-mid);}m->overview[i]=peak;}if(cache!=File())writeAnalysis(cache.getChildFile(analysisName),*m,a);}
@@ -163,7 +162,7 @@ public:
     bool stemsMissing=false;if(restoreStems){try{if(!m->persistent.existsAsFile())throw std::runtime_error("No saved media");readStems(*m,m->persistent.getSiblingFile("stems"),savedMask,m->audio.getNumSamples(),m->folder);m->stemsCached=true;}catch(...){m->hasStems=false;stemsMissing=true;}}ba::Session next;next.reset(a);if(saved){auto restored=*saved;for(auto& c:restored.chops)c.locked=false;next.restore(std::move(restored));}else next.generate(ba::Mode::Find,32,1.);
     std::shared_ptr<Media> old;{std::lock_guard<std::mutex> g(mu);old=std::move(media);media=m;stemStatus.clear();session=std::move(next);lastRestoredState.reset();++revision;player.reset();player.resetStemMix();sourceTransport.clear();sourcePlaying=false;audioPad=-1;publishPlayback({});playPos=-1;videoFeed->position.store(-1,std::memory_order_relaxed);status=video&&!media->video?"Audio ready / preparing video cache":(a.confidence<.15?"Tempo uncertain: correct manually":(media->originalQuality?"Ready / original-size HQ preview 24 fps":"Ready / light preview 24 fps"));if(stemsMissing)status="Audio ready / saved stems unavailable";else if(!media->persistent.existsAsFile())status="Ready / media backup failed: keep original";}old.reset();
     if(video&&!m->video&&!closing.load()){videoCacheProgress.store(0);videoWorker=std::thread([this,m,file,originalQuality,videoCache,onlineCompact]{try{
-      auto frames=m->folder.getChildFile("video");frames.createDirectory();StringArray args={"-nostdin","-hide_banner","-loglevel","error","-y","-threads","2","-i",file.getFullPathName(),"-map","0:v:0","-an","-filter_threads","1","-vf",onlineCompact?"fps=24,scale=w='min(1280,iw)':h='min(720,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2":originalQuality?"fps=24":"fps=24,scale=w='min(960,iw)':h=-2","-t","300","-c:v","mjpeg","-threads","1","-q:v",onlineCompact?"8":originalQuality?"2":"5","-start_number","0",frames.getChildFile("frame_%06d.jpg").getFullPathName()};auto report=m->folder.getChildFile("video-progress.txt");bool ok=ffmpegVideoProgress(args,report,m->audio.getNumSamples()/m->rate,videoCancel,videoCacheProgress)&&frames.getChildFile("frame_000000.jpg").existsAsFile();report.deleteFile();if(ok&&videoCache!=File()&&!videoCache.exists()&&frames.getChildFile("complete.txt").replaceWithText("OK")&&frames.moveFileTo(videoCache))frames=videoCache;
+      auto frames=m->folder.getChildFile("video");frames.createDirectory();StringArray args={"-nostdin","-hide_banner","-loglevel","error","-y","-threads","2","-i",file.getFullPathName(),"-map","0:v:0","-an","-filter_threads","1","-vf",onlineCompact?"fps=24,scale=w='min(1280,iw)':h='min(720,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2":originalQuality?"fps=24":"fps=24,scale=w='min(960,iw)':h=-2","-t","300","-c:v","mjpeg","-threads","1","-q:v",onlineCompact?"8":originalQuality?"2":"5","-start_number","0",frames.getChildFile("frame_%06d.jpg").getFullPathName()};auto report=m->folder.getChildFile("video-progress.txt");bool ok=ffmpegVideoProgress(args,report,m->audio.getNumSamples()/m->rate,videoCancel,videoCacheProgress)&&frames.getChildFile("frame_000000.jpg").existsAsFile();report.deleteFile();// New video frames stay in the session scratch directory.
       {std::lock_guard<std::mutex> g(mu);if(media==m&&!videoCancel.load()){m->video=ok;m->videoFolder=frames;status=ok?"Ready / video cache available (100%)":"Audio ready / video proxy unavailable";videoCacheProgress.store(ok?100:-1);}}
     }catch(...){std::lock_guard<std::mutex> g(mu);if(media==m&&!videoCancel.load()){status="Audio ready / video cache failed";videoCacheProgress.store(-1);}}});}
    }catch(const std::exception&e){std::lock_guard<std::mutex> g(mu);status=String(e.what());}catch(...){std::lock_guard<std::mutex> g(mu);status="Unknown import error";}if(videoCacheProgress.load()>=0&&!videoWorker.joinable())videoCacheProgress.store(-1);busy=false;});
@@ -194,27 +193,20 @@ public:
       report("AI stems: preparing audio...");
       if(target->rate==44100){if(!writeFloatWav(wav,target->audio,target->rate,checkCancel))throw std::runtime_error("Cannot prepare stem WAV");}else if(!ffmpeg({"-nostdin","-hide_banner","-loglevel","error","-y","-threads","2","-i",(target->persistent.existsAsFile()?target->persistent:target->original).getFullPathName(),"-map","0:a:0","-vn","-ac","2","-ar","44100","-t","300","-c:a","pcm_f32le",wav.getFullPathName()},120000,&stemCancel))throw std::runtime_error("Stem audio decode failed (FFmpeg)");
       checkCancel();auto runNative=[&](bool gpu){
-#if JUCE_WINDOWS
-       if(!native.getChildFile("EXTERNAL_ONLY.txt").existsAsFile()){auto internal=[&]()->std::optional<bool>{
-        auto dll=ba_install::assets().getChildFile("ai/palm_stems.dll");
-        if(!dll.existsAsFile())return {};
-        auto handle=LoadLibraryExW(dll.getFullPathName().toWideCharPointer(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
-        if(!handle)return {};
-        struct Close {HMODULE h;~Close(){FreeLibrary(h);}} close{handle};
-        using Callback=int(*)(void*,const char*);using Run=int(*)(const wchar_t*,const wchar_t*,const wchar_t*,const wchar_t*,const wchar_t*,int,Callback,void*);
-        auto run=reinterpret_cast<Run>(GetProcAddress(handle,"palmSeparate"));if(!run)return {};
-        struct Context{Processor* owner;std::function<void(const String&)> notify;};Context ctx{this,report};
-        auto cb=+[](void* raw,const char* text)->int{auto& c=*static_cast<Context*>(raw);if(c.owner->closing.load()||c.owner->stemCancel.load())return 0;try{c.notify("PALM AI: "+String::fromUTF8(text));return 1;}catch(...){return 0;}};
-        report(gpu?"PALM AI: internal GPU":"PALM AI: internal CPU");
-        int result=run(wav.getFullPathName().toWideCharPointer(),out.getFullPathName().toWideCharPointer(),progress.getFullPathName().toWideCharPointer(),log.getFullPathName().toWideCharPointer(),model.getFullPathName().toWideCharPointer(),gpu?1:0,cb,&ctx);checkCancel();return result==0;};if(auto result=internal())return *result;report("Internal engine unavailable - isolated fallback");
-       }
-#endif
-       // Optional process isolation for unstable graphics drivers.
+       // Always isolate inference from the DAW process.
        auto fastExe=exe;
 #if JUCE_WINDOWS
        auto bundled=ba_install::assets().getChildFile("ai/ba_stems_native.exe");if(bundled.existsAsFile())fastExe=bundled;
 #endif
-       ChildProcess child;StringArray cmd={fastExe.getFullPathName(),wav.getFullPathName(),out.getFullPathName(),progress.getFullPathName(),log.getFullPathName(),model.getFullPathName(),gpu?"gpu":"cpu"};if(!child.start(cmd,0))throw std::runtime_error("Cannot start isolated stem engine");int ticks=0;String last;while(!child.waitForProcessToFinish(250)){if(closing.load()||stemCancel.load()||++ticks>7200){child.kill();child.waitForProcessToFinish(2000);throw std::runtime_error("Stem analysis cancelled / timed out");}if(ticks%4==0){auto text=progress.loadFileAsString().trim();if(text.isNotEmpty()&&text!=last){last=text;report("AI stems: "+text);}}}return child.getExitCode()==0;};
+       #if JUCE_WINDOWS
+       auto memoryOK=[](uint64_t reserve){MEMORYSTATUSEX ms{};ms.dwLength=sizeof(ms);return GlobalMemoryStatusEx(&ms)&&ms.ullAvailPhys>=reserve&&ms.ullAvailPageFile>=reserve;};
+       if(!memoryOK(3ull*1024*1024*1024))throw std::runtime_error("AI paused: free at least 3 GB RAM and retry");
+#endif
+       ChildProcess child;StringArray cmd={fastExe.getFullPathName(),wav.getFullPathName(),out.getFullPathName(),progress.getFullPathName(),log.getFullPathName(),model.getFullPathName(),gpu?"gpu":"cpu"};if(!child.start(cmd,0))throw std::runtime_error("Cannot start isolated stem engine");int ticks=0;String last;while(!child.waitForProcessToFinish(250)){
+#if JUCE_WINDOWS
+       if(!memoryOK(1536ull*1024*1024)){child.kill();child.waitForProcessToFinish(2000);throw std::runtime_error("AI stopped to protect DAW: low available memory");}
+#endif
+       if(closing.load()||stemCancel.load()||++ticks>7200){child.kill();child.waitForProcessToFinish(2000);throw std::runtime_error("Stem analysis cancelled / timed out");}if(ticks%4==0){auto text=progress.loadFileAsString().trim();if(text.isNotEmpty()&&text!=last){last=text;report("AI stems: "+text);}}}return child.getExitCode()==0;};
       bool gpu=false;
 #if JUCE_WINDOWS
       gpu=!native.getChildFile("CPU_ONLY.txt").existsAsFile();
@@ -611,12 +603,29 @@ public:
  void paintPadMarkers(Graphics& g){
   Graphics::ScopedSaveState clip(g);g.reduceClipRegion(waveRect);
   const float top=(float)waveRect.getY()+14.f,bottom=(float)waveRect.getBottom()-4.f;
-  auto draw=[&](int i,const ba::Chop& c,bool chosen){if(c.end<=c.start)return;const float x=timeX(c.start),z=timeX(c.end);if(z<waveRect.getX()||x>waveRect.getRight())return;const auto colour=padColour(i);auto region=juce::Rectangle<float>(x,top,z-x,std::max(0.f,bottom-top));g.setColour(colour.withAlpha(chosen?.26f:.14f));g.fillRect(region);g.setColour(colour.withAlpha(chosen?1.f:.85f));g.fillRect(x,top,std::max(1.f,z-x),chosen?5.f:3.f);g.drawVerticalLine((int)x,top,bottom);g.drawVerticalLine((int)z,top,bottom);g.drawLine(x,bottom,z,bottom,chosen?2.f:1.f);};
-  for(int i=0;i<(int)snap.state.chops.size();++i)if(i!=selected)draw(i,snap.state.chops[i],false);
-  if(selected>=0&&selected<(int)snap.state.chops.size())draw(selected,dragging?dragChop:snap.state.chops[selected],true);
-  // The actual MIDI-triggered voice can extend beyond the automatic chop in continuous/gate modes.
-  // Do not predict future note-offs; paint only the source interval actually traversed.
-  if(shownPlayback.pad>=0&&shownPlayback.origin>=0&&shownPlayback.position>=0){auto range=ba::ui::playedRange(shownPlayback.origin,shownPlayback.position,snap.duration);float x=timeX(range[0]),z=timeX(range[1]);if(z>=waveRect.getX()&&x<=waveRect.getRight()){auto colour=padColour(shownPlayback.pad);g.setColour(colour.withAlpha(shownPlayback.active?.40f:.24f));g.fillRect(x,top,std::max(1.f,z-x),std::max(0.f,bottom-top));g.setColour(colour);g.fillRect(x,bottom-4.f,std::max(1.f,z-x),4.f);}}
+  if(bottom<=top)return;
+  // Pad colours represent stored chop boundaries, never the growing playback trace.
+  // The existing green playhead independently shows the actual source position.
+  const int playing=shownPlayback.active?shownPlayback.pad:-1;
+  auto draw=[&](int i,const ba::Chop& c,bool chosen,bool active){
+   if(c.end<=c.start)return;
+   const float x=timeX(c.start),z=timeX(c.end),l=(float)waveRect.getX(),r=(float)waveRect.getRight();
+   if(z<=l||x>=r)return;
+   const float a=std::max(x,l),b=std::min(z,r),w=b-a;
+   const auto colour=padColour(i);const bool focus=chosen||active;
+   g.setColour(colour.withAlpha(active?.32f:chosen?.24f:.13f));g.fillRect(a,top,w,bottom-top);
+   g.setColour(colour.withAlpha(focus?1.f:.85f));
+   const float edge=focus?2.f:1.f;
+   g.fillRect(a,top,w,edge);g.fillRect(a,bottom-edge,w,edge);
+   // Draw only real endpoints; scrolling must not create false start/end markers.
+   if(x>=l&&x<r){g.fillRect(x,top,std::min(edge,z-x),bottom-top);g.fillRect(x,top,std::min(6.f,z-x),4.f);}
+   if(z>l&&z<=r){g.fillRect(std::max(x,z-edge),top,std::min(edge,z-x),bottom-top);g.fillRect(std::max(x,z-6.f),bottom-4.f,std::min(6.f,z-x),4.f);}
+   if(w>=34.f&&bottom-top>=24.f){g.setFont(TerminalLook::mono(10.f));g.drawText(String(i+1).paddedLeft('0',2),(int)a+3,(int)top+4,std::max(1,(int)w-6),12,Justification::centredLeft,false);}
+  };
+  const int count=(int)snap.state.chops.size();
+  for(int i=0;i<count;++i)if(i!=selected&&i!=playing)draw(i,snap.state.chops[i],false,false);
+  if(playing>=0&&playing<count&&playing!=selected)draw(playing,snap.state.chops[playing],false,true);
+  if(selected>=0&&selected<count)draw(selected,dragging?dragChop:snap.state.chops[selected],true,selected==playing);
  }
 
  void invalidateWave(){waveCache=Image();repaint(waveRect);}
