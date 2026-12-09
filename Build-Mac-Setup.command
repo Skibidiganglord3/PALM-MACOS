@@ -41,7 +41,7 @@ chmod 755 "$ENGINES/video/yt-dlp"
 /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" "$ENGINES/video/yt-dlp" --version
 "$ENGINES/video/ffmpeg" -hide_banner -encoders 2>/dev/null | grep -F 'libx264' >/dev/null
 # Validate portable library references and native architecture.
-for f in "$ENGINES/ai/ba_stems_native" "$ENGINES/video/ffmpeg" "$ENGINES/video/deno"; do lipo -verify_arch "$ARCH" "$f"; done
+for f in "$ENGINES/ai/ba_stems_native" "$ENGINES/video/ffmpeg" "$ENGINES/video/deno"; do lipo "$f" -verify_arch "$ARCH"; done
 VST=$(find "$BUILD/plugin/BASample_artefacts" -type d -name '*.vst3' -print -quit); AU=$(find "$BUILD/plugin/BASample_artefacts" -type d -name '*.component' -print -quit)
 [[ -n $VST && -n $AU ]]; ditto "$VST" "$ROOT/Library/Audio/Plug-Ins/VST3/PALM SAMPLING ENGINE.vst3"; ditto "$AU" "$ROOT/Library/Audio/Plug-Ins/Components/PALM SAMPLING ENGINE.component"
 APP_ID="${PALM_APP_SIGN_ID:--}"; SIGN=(--force --sign "$APP_ID"); if [[ $APP_ID != - ]]; then SIGN+=(--timestamp --options runtime); fi
