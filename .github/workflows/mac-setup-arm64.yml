@@ -1,0 +1,46 @@
+name: Build PALM macOS ARM64 Setup
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build native installer
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = '${{ matrix.arch }}'
+          brew install cmake
+          bash ./Build-Mac-Setup.command
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PALM-macOS-${{ matrix.arch }}
+          path: dist/*.pkg
+          if-no-files-found: error
+      - name: Archive compiled plug-ins (if available)
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          src="build-mac-${{ matrix.arch }}/plugin/BASample_artefacts/Release"
+          if [[ -d "$src/VST3" && -d "$src/AU" ]]; then
+            mkdir -p dist
+            ditto -c -k --sequesterRsrc --keepParent "$src/VST3" "dist/PALM-VST3-${{ matrix.arch }}.zip"
+            ditto -c -k --sequesterRsrc --keepParent "$src/AU" "dist/PALM-AU-${{ matrix.arch }}.zip"
+          fi
+      - name: Upload compiled plug-ins
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: PALM-Plugins-${{ matrix.arch }}
+          path: dist/PALM-*.zip
+          if-no-files-found: warn
