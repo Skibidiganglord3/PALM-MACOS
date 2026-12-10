@@ -5,13 +5,60 @@ cd "$(dirname "$0")"
 ARCH=$(uname -m); [[ $ARCH == arm64 || $ARCH == x86_64 ]] || exit 1
 if [[ $(sysctl -in sysctl.proc_translated 2>/dev/null || true) == 1 ]]; then echo 'Run Terminal natively, not via Rosetta.'; exit 1; fi
 VERSION=0.6.9
-for t in cmake git python3 brew; do command -v "$t" >/dev/null || { echo "Developer dependency missing: $t"; exit 1; }; done
+for t in cmake git python3 curl shasum unzip gzip lipo; do command -v "$t" >/dev/null || { echo "Developer dependency missing: $t"; exit 1; }; done
 xcode-select -p >/dev/null
 BUILD="$PWD/build-mac-$ARCH"; DIST="$PWD/dist"; ROOT="$BUILD/pkgroot"; mkdir -p "$BUILD" "$DIST"
 rm -rf "$ROOT"; mkdir -p "$ROOT/Library/Audio/Plug-Ins/VST3" "$ROOT/Library/Audio/Plug-Ins/Components"
 ENGINES="$ROOT/Library/Application Support/PALM Sampling Engine/Engines/$ARCH"; mkdir -p "$ENGINES/video" "$ENGINES/ai"
-# Homebrew is used on the build machine only. The installed plugin does not call brew.
-brew install ffmpeg deno
+# Use fixed, prebuilt runtime assets for both architectures; never compile Homebrew formulas.
+# SHA-256 values published in the upstream GitHub release asset lists.
+TOOLS="$BUILD/palm-runtime-downloads"; mkdir -p "$TOOLS"
+fetch_checked() {
+ local url="$1" expected="$2" output="$3" actual
+ if [[ -f "$output" ]]; then
+   actual=$(shasum -a 256 "$output" | awk '{print $1}')
+   if [[ "$actual" == "$expected" ]]; then return 0; fi
+ fi
+ echo "Downloading $(basename "$output")"
+ curl -fL --retry 3 --connect-timeout 20 --max-time 300 "$url" -o "$output.part"
+ actual=$(shasum -a 256 "$output.part" | awk '{print $1}')
+ if [[ "$actual" != "$expected" ]]; then
+   rm -f "$output.part"; echo "SHA-256 mismatch: $url" >&2; return 1
+ fi
+ mv -f "$output.part" "$output"
+}
+FFBASE=https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1
+DENOBASE=https://github.com/denoland/deno/releases/download/v2.9.8
+if [[ "$ARCH" == arm64 ]]; then
+ FFARCH=arm64; DENOARCH=aarch64
+ FFSHA=8923876afa8db5585022d7860ec7e589af192f441c56793971276d450ed3bbfa
+ FPSHA=d986a8ec7b030899fe66a8a288ed809a3543338705a3ce178cfb85869c5d80be
+ DENOSHA=9f0bf660393da2eaff044cdc7444cb08c73f235849b61d224d825a194ce7c98e
+ LICSHA=cb48bf09a11f5fb576cddb0431c8f5ed0a60157a9ec942adffc13907cbe083f2
+ READMESHA=05ba4b92c96605434b1aaae3eedf5a2c280c9607bf78ffca9a5b536d9af2dc6a
+else
+ FFARCH=x64; DENOARCH=x86_64
+ FFSHA=929b375c1182d956c51f7ac25e0b2b0411fb01f6f407aa15c9758efeb4242106
+ FPSHA=d4da574d6e2e197bd259b47d69cf262df9e312af24ad960444f6d806d3d4c186
+ DENOSHA=4b2f5edd2639b7470f034238b321d7002d8dfb4726d8558f52c17afac370eb2c
+ LICSHA=2e1d16c72fd74e12063776371da757322f8b77589386532f4fd8634bde7de1af
+ READMESHA=e88a0325f8e5b75210355e37341824f074d3cd82def2125be54c914b62848a36
+fi
+fetch_checked "$FFBASE/ffmpeg-darwin-$FFARCH.gz" "$FFSHA" "$TOOLS/ffmpeg.gz"
+fetch_checked "$FFBASE/ffprobe-darwin-$FFARCH.gz" "$FPSHA" "$TOOLS/ffprobe.gz"
+fetch_checked "$DENOBASE/deno-$DENOARCH-apple-darwin.zip" "$DENOSHA" "$TOOLS/deno.zip"
+fetch_checked "$FFBASE/darwin-$FFARCH.LICENSE" "$LICSHA" "$TOOLS/FFmpeg-LICENSE.txt"
+fetch_checked "$FFBASE/darwin-$FFARCH.README" "$READMESHA" "$TOOLS/FFmpeg-README.txt"
+for tool in ffmpeg ffprobe; do gzip -dc "$TOOLS/$tool.gz" > "$TOOLS/$tool"; done
+unzip -oq "$TOOLS/deno.zip" deno -d "$TOOLS"
+chmod 755 "$TOOLS/ffmpeg" "$TOOLS/ffprobe" "$TOOLS/deno"
+for tool in ffmpeg ffprobe deno; do lipo "$TOOLS/$tool" -verify_arch "$ARCH"; done
+# Validate encoder and binaries before the expensive JUCE build.
+"$TOOLS/ffmpeg" -version
+"$TOOLS/ffprobe" -version
+"$TOOLS/deno" --version
+"$TOOLS/ffmpeg" -hide_banner -encoders 2>/dev/null | grep -F 'libx264' >/dev/null
+cp "$TOOLS/FFmpeg-LICENSE.txt" "$TOOLS/FFmpeg-README.txt" "$ENGINES/video/"
 ORTVER=1.22.0; ORTNAME="onnxruntime-osx-universal2-$ORTVER"; ORT="$BUILD/$ORTNAME"
 if [[ ! -f "$ORT/include/onnxruntime_cxx_api.h" ]]; then
  curl -fL --retry 3 "https://github.com/microsoft/onnxruntime/releases/download/v$ORTVER/$ORTNAME.tgz" -o "$BUILD/ort.tgz"
@@ -26,7 +73,7 @@ cmake -S native -B "$BUILD/native" -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHIT
 cmake --build "$BUILD/native" --config Release --parallel 3
 "$BUILD/native/ba_stem_dsp_test"; "$BUILD/native/palm_wav_test"
 PALM_EXTRA_LIB_DIR="$ORT/lib" python3 scripts/bundle_macho.py "$ENGINES/ai" "ba_stems_native=$BUILD/native/ba_stems_native"
-python3 scripts/bundle_macho.py "$ENGINES/video" "ffmpeg=$(brew --prefix ffmpeg)/bin/ffmpeg" "ffprobe=$(brew --prefix ffmpeg)/bin/ffprobe" "deno=$(brew --prefix deno)/bin/deno"
+python3 scripts/bundle_macho.py "$ENGINES/video" "ffmpeg=$TOOLS/ffmpeg" "ffprobe=$TOOLS/ffprobe" "deno=$TOOLS/deno"
 # Official standalone yt-dlp, checksum published with its release.
 YT="https://github.com/yt-dlp/yt-dlp/releases/latest/download"
 curl -fL --retry 3 "$YT/yt-dlp_macos" -o "$ENGINES/video/yt-dlp"

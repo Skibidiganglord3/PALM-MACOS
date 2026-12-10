@@ -7,3 +7,5 @@ yt-dlp standalone: https://github.com/yt-dlp/yt-dlp ; release contains bundled t
 Deno: https://github.com/denoland/deno ; MIT and third-party licenses.
 VST3: https://github.com/steinbergmedia/vst3sdk ; review applicable SDK license/branding.
 This inventory is not a completed legal compliance audit. Do not distribute the candidate publicly before reviewing redistribution obligations.
+
+Build hotfix: FFmpeg/FFprobe prebuilt b6.1.1 from https://github.com/eugeneware/ffmpeg-static/releases/tag/b6.1.1 ; upstream binary README and LICENSE copied. Deno prebuilt v2.9.8 from https://github.com/denoland/deno/releases/tag/v2.9.8 . Binary asset SHA-256 values pinned in Build-Mac-Setup.command. Review security updates and exact corresponding source/third-party licensing before distribution.

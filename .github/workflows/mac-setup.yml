@@ -14,14 +14,22 @@ jobs:
           - runner: macos-15-intel
             arch: x86_64
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+      - name: Check existing build tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = '${{ matrix.arch }}'
+          command -v cmake
+          cmake --version
+          xcode-select -p
       - name: Build native installer
         shell: bash
         run: |
           set -euo pipefail
           test "$(uname -m)" = '${{ matrix.arch }}'
-          brew install cmake
           bash ./Build-Mac-Setup.command
       - uses: actions/upload-artifact@v4
         with:
