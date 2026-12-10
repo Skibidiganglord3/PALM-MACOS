@@ -4,7 +4,7 @@ cd "$(dirname "$0")"
 [[ $(uname -s) == Darwin ]] || { echo 'macOS required; from Windows use the included GitHub Actions workflow.'; exit 1; }
 ARCH=$(uname -m); [[ $ARCH == arm64 || $ARCH == x86_64 ]] || exit 1
 if [[ $(sysctl -in sysctl.proc_translated 2>/dev/null || true) == 1 ]]; then echo 'Run Terminal natively, not via Rosetta.'; exit 1; fi
-VERSION=0.6.8
+VERSION=0.6.9
 for t in cmake git python3 brew; do command -v "$t" >/dev/null || { echo "Developer dependency missing: $t"; exit 1; }; done
 xcode-select -p >/dev/null
 BUILD="$PWD/build-mac-$ARCH"; DIST="$PWD/dist"; ROOT="$BUILD/pkgroot"; mkdir -p "$BUILD" "$DIST"
