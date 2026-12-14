@@ -4,11 +4,11 @@ cd "$(dirname "$0")"
 [[ $(uname -s) == Darwin ]] || { echo 'macOS required; from Windows use the included GitHub Actions workflow.'; exit 1; }
 ARCH=$(uname -m); [[ $ARCH == arm64 || $ARCH == x86_64 ]] || exit 1
 if [[ $(sysctl -in sysctl.proc_translated 2>/dev/null || true) == 1 ]]; then echo 'Run Terminal natively, not via Rosetta.'; exit 1; fi
-VERSION=0.6.9
+VERSION=0.6.10
 for t in cmake git python3 curl shasum unzip gzip lipo; do command -v "$t" >/dev/null || { echo "Developer dependency missing: $t"; exit 1; }; done
 xcode-select -p >/dev/null
 BUILD="$PWD/build-mac-$ARCH"; DIST="$PWD/dist"; ROOT="$BUILD/pkgroot"; mkdir -p "$BUILD" "$DIST"
-rm -rf "$ROOT"; mkdir -p "$ROOT/Library/Audio/Plug-Ins/VST3" "$ROOT/Library/Audio/Plug-Ins/Components"
+rm -rf "$ROOT"; mkdir -p "$ROOT/Library/Audio/Plug-Ins/VST3" "$ROOT/Library/Audio/Plug-Ins/Components" "$ROOT/Applications"
 ENGINES="$ROOT/Library/Application Support/PALM Sampling Engine/Engines/$ARCH"; mkdir -p "$ENGINES/video" "$ENGINES/ai"
 # Use fixed, prebuilt runtime assets for both architectures; never compile Homebrew formulas.
 # SHA-256 values published in the upstream GitHub release asset lists.
@@ -90,7 +90,8 @@ chmod 755 "$ENGINES/video/yt-dlp"
 # Validate portable library references and native architecture.
 for f in "$ENGINES/ai/ba_stems_native" "$ENGINES/video/ffmpeg" "$ENGINES/video/deno"; do lipo "$f" -verify_arch "$ARCH"; done
 VST=$(find "$BUILD/plugin/BASample_artefacts" -type d -name '*.vst3' -print -quit); AU=$(find "$BUILD/plugin/BASample_artefacts" -type d -name '*.component' -print -quit)
-[[ -n $VST && -n $AU ]]; ditto "$VST" "$ROOT/Library/Audio/Plug-Ins/VST3/PALM SAMPLING ENGINE.vst3"; ditto "$AU" "$ROOT/Library/Audio/Plug-Ins/Components/PALM SAMPLING ENGINE.component"
+APP=$(find "$BUILD/plugin/BASample_artefacts" -type d -name '*.app' -print -quit)
+[[ -n $VST && -n $AU && -n $APP ]]; ditto "$APP" "$ROOT/Applications/PALM SAMPLING ENGINE.app"; ditto "$VST" "$ROOT/Library/Audio/Plug-Ins/VST3/PALM SAMPLING ENGINE.vst3"; ditto "$AU" "$ROOT/Library/Audio/Plug-Ins/Components/PALM SAMPLING ENGINE.component"
 APP_ID="${PALM_APP_SIGN_ID:--}"; SIGN=(--force --sign "$APP_ID"); if [[ $APP_ID != - ]]; then SIGN+=(--timestamp --options runtime); fi
 # Sign nested executable files individually before the bundles, preserving yt-dlp's original signature unless needed.
 for f in "$ENGINES/ai/"* "$ENGINES/video/"*; do
@@ -99,7 +100,7 @@ for f in "$ENGINES/ai/"* "$ENGINES/video/"*; do
    codesign "${SIGN[@]}" "$f"
  fi
 done
-for f in "$ROOT/Library/Audio/Plug-Ins/VST3/"*.vst3 "$ROOT/Library/Audio/Plug-Ins/Components/"*.component; do codesign "${SIGN[@]}" "$f"; codesign --verify --deep --strict "$f"; done
+for f in "$ROOT/Library/Audio/Plug-Ins/VST3/"*.vst3 "$ROOT/Library/Audio/Plug-Ins/Components/"*.component "$ROOT/Applications/"*.app; do codesign "${SIGN[@]}" "$f"; codesign --verify --deep --strict "$f"; done
 cp THIRD-PARTY-MAC.txt "$ENGINES/"; for f in LICENSE ThirdPartyNotices.txt Privacy.md; do if [[ -f "$ORT/$f" ]]; then cp "$ORT/$f" "$ENGINES/ai/"; fi; done
 # Keep the package root restricted to plugin bundles and shared runtime; never install into a user project/cache.
 find "$ROOT" -type d -exec chmod 755 {} +
@@ -119,6 +120,19 @@ if [[ -n ${PALM_INSTALLER_SIGN_ID:-} ]]; then
 else
  pkgbuild --root "$ROOT" --scripts "$BUILD/pkg-scripts" --install-location / --identifier com.baaudio.palm.mac."$ARCH" --version "$VERSION" --ownership recommended "$PKG"
 fi
+# Dedicated standalone package: app + shared engines, no VST3/AU plugins.
+SPKG="$DIST/PALM-Standalone-$VERSION-macOS-$ARCH.pkg"; SROOT="$BUILD/standalone-root"
+rm -rf "$SROOT"; mkdir -p "$SROOT/Applications" "$SROOT/Library/Application Support"
+ditto "$ROOT/Applications/PALM SAMPLING ENGINE.app" "$SROOT/Applications/PALM SAMPLING ENGINE.app"
+ditto "$ROOT/Library/Application Support/PALM Sampling Engine" "$SROOT/Library/Application Support/PALM Sampling Engine"
+find "$SROOT" -type d -exec chmod 755 {} +
+if [[ -n ${PALM_INSTALLER_SIGN_ID:-} ]]; then
+ pkgbuild --root "$SROOT" --scripts "$BUILD/pkg-scripts" --install-location / --identifier com.baaudio.palm.standalone.mac."$ARCH" --version "$VERSION" --ownership recommended --sign "$PALM_INSTALLER_SIGN_ID" "$SPKG"
+else
+ pkgbuild --root "$SROOT" --scripts "$BUILD/pkg-scripts" --install-location / --identifier com.baaudio.palm.standalone.mac."$ARCH" --version "$VERSION" --ownership recommended "$SPKG"
+fi
+if [[ -n ${PALM_NOTARY_PROFILE:-} ]]; then xcrun notarytool submit "$SPKG" --keychain-profile "$PALM_NOTARY_PROFILE" --wait; xcrun stapler staple "$SPKG"; fi
+printf '\nStandalone setup created: %s\n' "$SPKG"
 if [[ -n ${PALM_NOTARY_PROFILE:-} ]]; then xcrun notarytool submit "$PKG" --keychain-profile "$PALM_NOTARY_PROFILE" --wait; xcrun stapler staple "$PKG"; xcrun stapler validate "$PKG"; fi
 pkgutil --check-signature "$PKG" || true
 printf '\nSetup created: %s\n' "$PKG"
