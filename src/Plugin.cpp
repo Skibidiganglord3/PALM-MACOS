@@ -133,18 +133,20 @@ public:
  std::function<void()> changed;
  std::function<void()> togglePlay;
  std::vector<Note> notes;
- int bars=4;
+ int bars=1;
+ std::function<void()> onBars;
  double snapBeats=0.25;
  double playheadBeat=-1;
 
  Roll(){setWantsKeyboardFocus(true);scrollY=(double)(127-72)*rowH;}
  ~Roll() override {stopAudition();}
 
- double totalBeats()const{return bars*4.0;}
- void setBars(int b){bars=jlimit(1,32,b);repaint();}
+ double totalBeats()const{return (bars+1)*4.0;}
+ double loopBeats()const{return bars*4.0;}
+ void fitBars(){double e=0;for(auto& n:notes)e=std::max(e,n.start+n.len);const int b=jlimit(1,63,(int)std::ceil(e/4.0-1e-9));if(b!=bars){bars=b;clampScroll();repaint();if(onBars)onBars();}}
  void setSnap(double s){snapBeats=s;}
  void zoomBy(double f){pxPerBeat=jlimit(8.0,400.0,pxPerBeat*f);clampScroll();repaint();}
- void clearAll(){notes.clear();anchor=-1;repaint();if(changed)changed();}
+ void clearAll(){notes.clear();anchor=-1;fitBars();repaint();if(changed)changed();}
 
  String toText()const{String t;t<<"bars "<<bars<<"\n";for(auto& n:notes)t<<String(n.start,5)<<" "<<String(n.len,5)<<" "<<n.pitch<<" "<<n.vel<<"\n";return t;}
  void fromText(const String& text){
@@ -154,7 +156,7 @@ public:
    if(tok.size()==2&&tok[0]=="bars"){bars=jlimit(1,32,tok[1].getIntValue());continue;}
    if(tok.size()==4){Note n;n.start=tok[0].getDoubleValue();n.len=tok[1].getDoubleValue();n.pitch=jlimit(0,127,tok[2].getIntValue());n.vel=jlimit(1,127,tok[3].getIntValue());if(n.len>0&&n.start>=0)notes.push_back(n);}
   }
-  anchor=-1;repaint();
+  anchor=-1;fitBars();repaint();
  }
 
  void paint(Graphics& g) override {
@@ -184,6 +186,7 @@ public:
   // end of clip
   g.setColour(Colour(0x30000000));
   {const int x=beatX(totalBeats());if(x<grid.getRight())g.fillRect(x,grid.getY(),grid.getRight()-x,grid.getHeight());}
+  {const int x=beatX(loopBeats()),x2=std::min(beatX(totalBeats()),grid.getRight());if(x<x2){g.setColour(Colour(0x30000000));g.fillRect(x,grid.getY(),x2-x,grid.getHeight());}}
   // notes
   for(int i=0;i<(int)notes.size();++i){
    auto r=noteRect(notes[(size_t)i]);if(!r.intersects(grid))continue;
@@ -211,7 +214,7 @@ public:
   g.setColour(Colour(0xff111111));g.fillRect(0,0,getWidth(),rulerH);
   g.setFont(Font(FontOptions(Font::getDefaultMonospacedFontName(),11.f,Font::plain)));
   g.saveState();g.reduceClipRegion(juce::Rectangle<int>(keysW,0,getWidth()-keysW,rulerH));
-  for(int bar=0;bar<bars;++bar){const int x=beatX(bar*4.0);g.setColour(Colour(0xffc4c4c4));g.drawText(String(bar+1),x+3,0,40,rulerH,Justification::centredLeft);g.setColour(Colour(0xff4a4a4a));g.drawVerticalLine(x,0.f,(float)rulerH);}
+  for(int bar=0;bar<bars+1;++bar){const int x=beatX(bar*4.0);g.setColour(Colour(0xffc4c4c4));g.drawText(String(bar+1),x+3,0,40,rulerH,Justification::centredLeft);g.setColour(Colour(0xff4a4a4a));g.drawVerticalLine(x,0.f,(float)rulerH);}
   g.restoreState();
   g.setColour(Colour(0xff4a4a4a));g.drawHorizontalLine(rulerH-1,0.f,(float)getWidth());
   // velocity lane
@@ -242,7 +245,7 @@ public:
   }
   if(p.y<rulerH||!gridRect().contains(p))return;
   const int hit=noteAt(p);
-  if(e.mods.isRightButtonDown()||e.mods.isPopupMenu()){if(hit>=0){notes.erase(notes.begin()+hit);anchor=-1;repaint();if(changed)changed();}return;}
+  if(e.mods.isRightButtonDown()||e.mods.isPopupMenu()){if(hit>=0){notes.erase(notes.begin()+hit);anchor=-1;fitBars();repaint();if(changed)changed();}return;}
   if(hit>=0){
    auto& n=notes[(size_t)hit];
    if(ctrl){n.sel=!n.sel;repaint();return;}
@@ -292,12 +295,12 @@ public:
     const double delta=end-(orig[a].start+orig[a].len);
     for(size_t i=0;i<notes.size();++i)if(orig[i].sel)notes[i].len=jlimit(minLen,std::max(minLen,totalBeats()-orig[i].start),orig[i].len+delta);
    }
-   repaint();
+   fitBars();repaint();
   }
  }
 
  void mouseUp(const MouseEvent&) override {
-  stopAudition();
+  stopAudition();fitBars();
   const bool edited=dragMode==Drag::move||dragMode==Drag::resize||dragMode==Drag::velocity;
   if(anchor>=0&&anchor<(int)notes.size()){
    if(dragMode==Drag::move||dragMode==Drag::resize)lastLen=notes[(size_t)anchor].len;
@@ -348,7 +351,7 @@ private:
  void setVelFromY(int i,int y){const auto vr=velRect();const double f=1.0-(double)(y-vr.getY()-3)/std::max(1,vr.getHeight()-6);const int v=jlimit(1,127,(int)std::lround(f*127.0));if(notes[(size_t)i].sel){for(auto& n:notes)if(n.sel)n.vel=v;}else notes[(size_t)i].vel=v;}
  void selectNone(){for(auto& n:notes)n.sel=false;}
  int selectedCount()const{int c=0;for(auto& n:notes)if(n.sel)++c;return c;}
- void deleteSelected(){notes.erase(std::remove_if(notes.begin(),notes.end(),[](const Note& n){return n.sel;}),notes.end());anchor=-1;repaint();if(changed)changed();}
+ void deleteSelected(){notes.erase(std::remove_if(notes.begin(),notes.end(),[](const Note& n){return n.sel;}),notes.end());anchor=-1;fitBars();repaint();if(changed)changed();}
  void clampScroll(){
   const double maxX=std::max(0.0,totalBeats()*pxPerBeat-(getWidth()-keysW)+40);scrollX=jlimit(0.0,maxX,scrollX);
   const double maxY=std::max(0.0,128*rowH-(getHeight()-rulerH-velH));scrollY=jlimit(0.0,maxY,scrollY);
@@ -379,12 +382,17 @@ public:
   if(store.existsAsFile())content->roll.fromText(store.loadFileAsString());
   content->syncControls();
   setUsingNativeTitleBar(true);setResizable(true,true);setResizeLimits(520,300,3000,2000);
-  content->setSize(960,500);setContentOwned(content,true);centreWithSize(getWidth(),getHeight());setVisible(true);
+  content->setSize(960,500);setContentOwned(content,true);centreWithSize(getWidth(),getHeight());setVisible(true);content->grabKeyboardFocus();
  }
  ~RollWindow() override {stopPlayback();stopTimer();}
  void closeButtonPressed() override {save();setVisible(false);}
- void showAgain(){setVisible(true);toFront(true);}
+ void showAgain(){setVisible(true);toFront(true);if(content)content->grabKeyboardFocus();}
 
+ std::function<void(int,std::vector<Note>,int)> onExport;
+ void requestExport(int fmt){stopPlayback();if(onExport)onExport(fmt,content->roll.notes,content->roll.bars);}
+ std::vector<Note> notesCopy()const{return content->roll.notes;}
+ int barsCount()const{return content->roll.bars;}
+ bool isPlaying()const{return playing;}
  void togglePlay(){if(playing)stopPlayback();else startPlayback();}
  void save(){if(store==File())return;store.getParentDirectory().createDirectory();store.replaceWithText(content->roll.toText());}
 
@@ -392,34 +400,38 @@ private:
  class Content final : public Component {
  public:
   explicit Content(RollWindow& w):owner(w){
-   for(auto* b:{&play,&loop,&clear,&zoomIn,&zoomOut}){b->setColour(TextButton::buttonColourId,Colour(0xff161616));b->setColour(TextButton::textColourOffId,Colours::white);b->setColour(TextButton::textColourOnId,Colour(0xff55ed48));addAndMakeVisible(*b);}
+   setWantsKeyboardFocus(true);
+   for(auto* b:{&play,&loop,&clear,&zoomIn,&zoomOut,&exportBtn}){b->setWantsKeyboardFocus(false);b->setColour(TextButton::buttonColourId,Colour(0xff161616));b->setColour(TextButton::textColourOffId,Colours::white);b->setColour(TextButton::textColourOnId,Colour(0xff55ed48));addAndMakeVisible(*b);}
    play.setButtonText("PLAY");loop.setButtonText("LOOP");loop.setClickingTogglesState(true);loop.setToggleState(true,dontSendNotification);
+   exportBtn.setButtonText("EXPORT");exportBtn.onClick=[this]{PopupMenu m;m.addItem(1,"Export loop as WAV");m.addItem(2,"Export loop as MP3");m.addItem(3,"Export loop as WAV + MP3");m.showMenuAsync(PopupMenu::Options().withTargetComponent(&exportBtn),[this](int id){if(id>0)owner.requestExport(id);});};
    clear.setButtonText("CLEAR");zoomIn.setButtonText("+");zoomOut.setButtonText("-");
    play.onClick=[this]{owner.togglePlay();};
    clear.onClick=[this]{roll.clearAll();};
    zoomIn.onClick=[this]{roll.zoomBy(1.25);};zoomOut.onClick=[this]{roll.zoomBy(0.8);};
    snapBox.addItemList({"1/4","1/8","1/16","1/32","OFF"},1);snapBox.setSelectedId(3,dontSendNotification);
    snapBox.onChange=[this]{static const double v[]={1.0,0.5,0.25,0.125,0.0};roll.setSnap(v[jlimit(0,4,snapBox.getSelectedId()-1)]);};
-   barsBox.addItemList({"1 BAR","2 BARS","4 BARS","8 BARS","16 BARS"},1);barsBox.setSelectedId(3,dontSendNotification);
-   barsBox.onChange=[this]{static const int v[]={1,2,4,8,16};roll.setBars(v[jlimit(0,4,barsBox.getSelectedId()-1)]);owner.save();};
-   addAndMakeVisible(snapBox);addAndMakeVisible(barsBox);addAndMakeVisible(roll);addAndMakeVisible(info);
+   barsLabel.setJustificationType(Justification::centred);barsLabel.setColour(Label::textColourId,Colour(0xffc4c4c4));roll.onBars=[this]{updateBarsLabel();owner.save();};updateBarsLabel();
+   snapBox.setWantsKeyboardFocus(false);addAndMakeVisible(snapBox);addAndMakeVisible(barsLabel);addAndMakeVisible(roll);addAndMakeVisible(info);
    info.setColour(Label::textColourId,Colour(0xff777777));info.setText("Click: draw  |  drag: move / right edge: resize  |  Shift+drag: select box  |  Ctrl+click / Ctrl+A: select  |  right-click: delete  |  Space: play",dontSendNotification);
    info.setFont(Font(FontOptions(Font::getDefaultMonospacedFontName(),11.f,Font::plain)));
   }
+  void updateBarsLabel(){barsLabel.setText("LOOP: "+String(roll.bars)+(roll.bars==1?" BAR":" BARS"),dontSendNotification);}
   void syncControls(){
-   static const int v[]={1,2,4,8,16};int id=3;for(int i=0;i<5;++i)if(v[i]==roll.bars)id=i+1;barsBox.setSelectedId(id,dontSendNotification);
+   updateBarsLabel();
    snapBox.setSelectedId(3,dontSendNotification);
   }
   void paint(Graphics& g) override {g.fillAll(Colour(0xff090909));}
+  bool keyPressed(const KeyPress& k) override {if(k==KeyPress::spaceKey){owner.togglePlay();return true;}return false;}
+  void mouseDown(const MouseEvent&) override {grabKeyboardFocus();}
   void resized() override {
    auto r=getLocalBounds();auto bar=r.removeFromTop(30).reduced(4,3);
    play.setBounds(bar.removeFromLeft(70));bar.removeFromLeft(4);loop.setBounds(bar.removeFromLeft(60));bar.removeFromLeft(10);
-   snapBox.setBounds(bar.removeFromLeft(70));bar.removeFromLeft(4);barsBox.setBounds(bar.removeFromLeft(90));bar.removeFromLeft(10);
+   snapBox.setBounds(bar.removeFromLeft(70));bar.removeFromLeft(4);barsLabel.setBounds(bar.removeFromLeft(110));bar.removeFromLeft(10);
    zoomOut.setBounds(bar.removeFromLeft(30));bar.removeFromLeft(2);zoomIn.setBounds(bar.removeFromLeft(30));bar.removeFromLeft(10);
-   clear.setBounds(bar.removeFromLeft(70));
+   clear.setBounds(bar.removeFromLeft(70));bar.removeFromLeft(10);exportBtn.setBounds(bar.removeFromLeft(80));
    info.setBounds(r.removeFromBottom(18));roll.setBounds(r);
   }
-  RollWindow& owner;Roll roll;TextButton play,loop,clear,zoomIn,zoomOut;ComboBox snapBox,barsBox;Label info;
+  RollWindow& owner;Roll roll;TextButton play,loop,clear,zoomIn,zoomOut,exportBtn;ComboBox snapBox;Label barsLabel,info;
  };
 
  File store;std::function<void(const MidiMessage&)> sink;std::function<double()> getBpm;Content* content=nullptr;
@@ -443,7 +455,7 @@ private:
   const double now=nowSec(),beatsPerSec=bpmAtStart/60.0;
   const double nowLin=startLin+(now-t0)*beatsPerSec;
   const double horizon=nowLin+0.05*beatsPerSec;
-  const double len=content->roll.totalBeats();const bool loop=content->loop.getToggleState();
+  const double len=content->roll.loopBeats();const bool loop=content->loop.getToggleState();
   double a=scheduledLin;
   while(a<horizon-1e-9){
    const double cycleStart=std::floor(a/len)*len;
@@ -503,6 +515,7 @@ static void exportChopsAsync(AudioBuffer<float> audio,double rate,std::vector<ba
  }).detach();
 }
 /*EXPORT-END*/
+thread_local bool g_offlineThread=false;
 class DetachedVideo;
 struct PlaybackDisplay { int pad=-1; double origin=-1, position=-1; bool active=false; };
 struct VideoFeed {std::atomic<double> position{-1};std::atomic<bool> alive{true};File folder;bool video=false;};
@@ -518,8 +531,8 @@ public:
  bool isBusesLayoutSupported(const BusesLayout& l)const override{return l.getMainOutputChannelSet()==AudioChannelSet::stereo()||l.getMainOutputChannelSet()==AudioChannelSet::mono();}
  void prepareToPlay(double sr,int)override{rollMidi.reset(sr);std::lock_guard<std::mutex> g(mu);outRate=sr;player.reset();player.resetStemMix();deferredCount=0;stopRequested=false;}void releaseResources()override{std::lock_guard<std::mutex> g(mu);player.reset();sourceTransport.clear();sourcePlaying=false;preview.store(-1);deferredCount=0;stopRequested=false;}
  void processBlock(AudioBuffer<float>& b,MidiBuffer& midi)override{
-  ScopedNoDenormals no; b.clear();if(wrapperType==wrapperType_Standalone)rollMidi.removeNextBlockOfMessages(midi,b.getNumSamples());if(auto* ph=(wrapperType==wrapperType_Standalone?nullptr:getPlayHead()))if(auto p=ph->getPosition()){if(auto bpm=p->getBpm())hostBpm.store(*bpm); if(wasPlaying&&!p->getIsPlaying())stopRequested.store(true);wasPlaying=p->getIsPlaying();hostTransportRunning.store(wasPlaying);}
-  std::unique_lock<std::mutex> g(mu,std::try_to_lock);if(!g){
+  ScopedNoDenormals no; b.clear();if(offlineActive.load()&&!g_offlineThread)return;if(wrapperType==wrapperType_Standalone&&!g_offlineThread)rollMidi.removeNextBlockOfMessages(midi,b.getNumSamples());if(auto* ph=(wrapperType==wrapperType_Standalone?nullptr:getPlayHead()))if(auto p=ph->getPosition()){if(auto bpm=p->getBpm())hostBpm.store(*bpm); if(wasPlaying&&!p->getIsPlaying())stopRequested.store(true);wasPlaying=p->getIsPlaying();hostTransportRunning.store(wasPlaying);}
+  std::unique_lock<std::mutex> g(mu,std::try_to_lock);if(!g&&g_offlineThread)g.lock();if(!g){
    for(const auto event:midi){if(event.numBytes<1||event.numBytes>3)continue;auto msg=event.getMessage();if(!msg.isNoteOn()&&!msg.isNoteOff()&&!msg.isAllNotesOff()&&!msg.isAllSoundOff())continue;if(deferredCount==deferredMidi.size()){deferredCount=0;stopRequested.store(true);break;}deferredMidi[deferredCount++]=msg;}return;
   }if(!media){deferredCount=0;return;}auto& m=*media;auto& source=m.audio;ba::StemMix mix;mix.mask=m.mask;mix.levels=m.stemLevels;if(m.hasStems)for(int k=0;k<4;++k){mix.left[k]=m.stems[k]->channel(0,source.getNumSamples());mix.right[k]=m.stems[k]->channel(1,source.getNumSamples());}auto& s=session.state();if(stopRequested.exchange(false)){player.stopAll();deferredCount=0;}
   const int base=midiBase.load();int pv=preview.exchange(-1);if(!ba::playablePad(s,pv))pv=-1;auto playableNote=[&](const MidiMessage& msg){return msg.isNoteOn()&&ba::playablePad(s,s.bank*128+ba::midiPadOffset(msg.getNoteNumber(),base));};bool midiStart=false;for(size_t i=0;i<deferredCount;++i)if(playableNote(deferredMidi[i])){midiStart=true;break;}for(const auto event:midi)if(event.numBytes>0&&event.numBytes<=3&&playableNote(event.getMessage())){midiStart=true;break;}
@@ -686,6 +699,51 @@ public:
  void publishPlayback(PlaybackDisplay v){playbackSequence.fetch_add(1);playbackPad.store(v.pad);playbackOrigin.store(v.origin);playbackPosition.store(v.position);playbackActive.store(v.active);playbackSequence.fetch_add(1);}
  bool readPlayback(PlaybackDisplay& v)const{auto a=playbackSequence.load();if(a&1u)return false;PlaybackDisplay next{playbackPad.load(),playbackOrigin.load(),playbackPosition.load(),playbackActive.load()};if(a!=playbackSequence.load())return false;v=next;return true;}
  bool exportData(AudioBuffer<float>& a,double& rate,std::vector<ba::Chop>& chops,String& name){std::lock_guard<std::mutex> g(mu);if(!media)return false;a=media->audio;rate=media->rate;chops=session.state().chops;name=media->original.getFileNameWithoutExtension();return a.getNumSamples()>0;}
+ std::atomic<bool> offlineActive{false};std::shared_ptr<FileChooser> exportChooser;
+ bool renderLoop(const std::vector<ba_roll::Note>& notes,int bars,AudioBuffer<float>& out){
+  const double sr=outRate>1000?outRate:getSampleRate();if(sr<1000||bars<1)return false;
+  const double bpmNow=std::clamp(hostBpm.load(),20.,300.);
+  const int total=std::max(64,(int)std::lround(bars*4.0*60.0/bpmNow*sr));
+  struct Ev{int pos;MidiMessage m;};std::vector<Ev> ev;
+  for(auto& n:notes){const int on=(int)std::lround(n.start*60.0/bpmNow*sr);if(on<0||on>=total)continue;const int off=std::min(total-1,on+std::max(1,(int)std::lround(n.len*60.0/bpmNow*sr*0.98)));ev.push_back({on,MidiMessage::noteOn(1,n.pitch,(uint8)jlimit(1,127,n.vel))});ev.push_back({off,MidiMessage::noteOff(1,n.pitch)});}
+  std::stable_sort(ev.begin(),ev.end(),[](const Ev& a,const Ev& c){return a.pos<c.pos;});
+  offlineActive.store(true);
+  {std::lock_guard<std::mutex> g(mu);if(!media){offlineActive.store(false);return false;}sourceTransport.yield();player.stopAll();deferredCount=0;}
+  g_offlineThread=true;
+  const int blk=64;AudioBuffer<float> b(2,blk);
+  {MidiBuffer mb;mb.addEvent(MidiMessage::allNotesOff(1),0);processBlock(b,mb);}
+  out.setSize(2,total);out.clear();size_t k=0;
+  for(int pos=0;pos<total;pos+=blk){const int n=std::min(blk,total-pos);b.setSize(2,n,false,false,true);b.clear();MidiBuffer mb;while(k<ev.size()&&ev[k].pos<pos+n){mb.addEvent(ev[k].m,std::max(0,ev[k].pos-pos));++k;}processBlock(b,mb);for(int c=0;c<2;++c)out.copyFrom(c,pos,b,c,0,n);}
+  {MidiBuffer mb;mb.addEvent(MidiMessage::allNotesOff(1),0);b.setSize(2,blk,false,false,true);b.clear();processBlock(b,mb);}
+  g_offlineThread=false;offlineActive.store(false);return true;
+ }
+ void exportLoopAsync(int fmt,std::vector<ba_roll::Note> notes,int bars){
+  if(notes.empty()){AlertWindow::showMessageBoxAsync(MessageBoxIconType::WarningIcon,"PALM - Export loop","The piano roll is empty.");return;}
+  {std::lock_guard<std::mutex> g(mu);if(!media){AlertWindow::showMessageBoxAsync(MessageBoxIconType::WarningIcon,"PALM - Export loop","Load a sample first.");return;}}
+  exportChooser=std::make_shared<FileChooser>("Save the loop as",File::getSpecialLocation(File::userMusicDirectory).getChildFile("PALM loop "+String(bars)+" bars.wav"),"*.wav");
+  exportChooser->launchAsync(FileBrowserComponent::saveMode|FileBrowserComponent::canSelectFiles|FileBrowserComponent::warnAboutOverwriting,[this,fmt,notes=std::move(notes),bars](const FileChooser& fc){
+   const File chosen=fc.getResult();if(chosen==File())return;
+   const File base=chosen.withFileExtension("");
+   std::thread([this,fmt,notes,bars,base]{
+    AudioBuffer<float> out;
+    if(!renderLoop(notes,bars,out)){MessageManager::callAsync([]{AlertWindow::showMessageBoxAsync(MessageBoxIconType::WarningIcon,"PALM - Export loop","The render failed.");});return;}
+    const double rate=outRate>1000?outRate:getSampleRate();
+    const bool wav=fmt==1||fmt==3,mp3=fmt==2||fmt==3;
+    const File wavFile(base.getFullPathName()+".wav"),tmpFile(base.getFullPathName()+".tmp.wav"),mp3File(base.getFullPathName()+".mp3");
+    const File src=wav?wavFile:tmpFile;
+    bool ok=writeFloatWav(src,out,rate);int mp3Failed=0;
+    if(ok&&mp3){StringArray a;a.add("-y");a.add("-i");a.add(src.getFullPathName());a.add("-codec:a");a.add("libmp3lame");a.add("-b:a");a.add("320k");a.add(mp3File.getFullPathName());if(!ffmpeg(a,120000))mp3Failed=1;}
+    if(!wav)tmpFile.deleteFile();
+    const File shown=wav?wavFile:mp3File;
+    MessageManager::callAsync([shown,ok,mp3Failed]{
+     String msg=ok?String("Loop exported:\n")+shown.getFullPathName():String("The file could not be written.");
+     if(ok&&mp3Failed>0)msg<<"\n\nMP3 failed: the MP3 encoder (ffmpeg) is unavailable. Install the video engine or export WAV.";
+     AlertWindow::showMessageBoxAsync(ok?MessageBoxIconType::InfoIcon:MessageBoxIconType::WarningIcon,"PALM - Export loop",msg);
+     if(ok)shown.revealToUser();
+    });
+   }).detach();
+  });
+ }
  MidiMessageCollector rollMidi;std::unique_ptr<ba_roll::RollWindow> rollWindow;std::atomic<double> hostBpm{120},playPos{-1};std::atomic<int> preview{-1};std::atomic<bool> stopRequested{false},sourcePlaying{false},hostTransportRunning{false};
 private:
  void timerCallback()override{servicePending();refreshVideoFeed();}
@@ -1027,7 +1085,7 @@ public:
   button(open,"OPEN",[this]{chooseMedia();});button(recentButton,"RECENT SAMPLES",[this]{showRecent();});recentButton.setTooltip("Open previously used samples");button(onlineButton,"VIDEO DOWNLOADER",[this]{onlinePage.showFor({},File(),false);});button(bpmOnline,"BPM ANALYSE",[this]{if(tapMode&&!ModifierKeys::getCurrentModifiersRealtime().isShiftDown())tapBeat();else showRhythm();});bpmOnline.setTooltip("Choose audio analysis, TAP BPM or online search. During TAP, Shift-click to finish or switch mode.");bpmOnline.setEnabled(false);onlineButton.setTooltip("Import authorised audio/video from YouTube");onlinePage.onReady=[this](const File& f){if(proc.isImportBusy()||proc.engines.running())return false;openMedia(f);return true;};onlinePage.onReference=[this](double value,const File& identity){return proc.applyReference(value,identity);};open.setTooltip("Open a file or drag audio/video directly onto this plugin. Shift-click: recent samples.");
   button(find,"FIND SAMPLES",[this]{int chosen=mode.getSelectedId();if(snap.busy||chosen<1||chosen>8)return;if(chosen>=5&&chosen<=8){proc.findLoopCandidates(16,1<<(chosen-5),page);return;}auto m=static_cast<ba::Mode>(chosen-1);proc.generate(m,count.getText().getIntValue(),step.getText().getDoubleValue(),variation.getValue()/100.);});
   button(undo,"UNDO",[this]{proc.edit([](auto&s){s.undo();});});button(redo,"REDO",[this]{proc.edit([](auto&s){s.redo();});});button(half,"/2",[this]{proc.edit([](auto&s){s.setTempo(s.state().bpm/2);});});button(doubleB,"x2",[this]{proc.edit([](auto&s){s.setTempo(s.state().bpm*2);});});button(sync,"SYNC",[this]{proc.edit([](auto&s){s.setSync(!s.state().sync);});});for(auto name:{"CONTINUOUS","GATE","ONE SHOT","SLICE GATE"})playMode.addItem(name,playMode.getNumItems()+1);playMode.setSelectedId(1,dontSendNotification);playMode.onChange=[this]{auto m=static_cast<ba::Playback>(playMode.getSelectedId()-1);proc.edit([m](auto&s){s.setPlayback(m);});};addAndMakeVisible(playMode);
-  if(proc.wrapperType==juce::AudioProcessor::wrapperType_Standalone){auto bpmFile=ba_install::root().getChildFile("standalone-bpm.txt");double savedBpm=bpmFile.existsAsFile()?bpmFile.loadFileAsString().getDoubleValue():0.;if(savedBpm>=20.&&savedBpm<=300.)proc.hostBpm.store(savedBpm);hostBpmBox.setFont(TerminalLook::mono(14.f));hostBpmBox.setInputRestrictions(6,"0123456789.");hostBpmBox.setJustification(Justification::centred);hostBpmBox.setTooltip("Standalone project tempo used by SYNC.");hostBpmBox.setText(String(proc.hostBpm.load(),1),false);auto commitBpm=[this]{double v=hostBpmBox.getText().getDoubleValue();if(v<20.||v>300.)v=proc.hostBpm.load();proc.hostBpm.store(v);hostBpmBox.setText(String(v,1),false);auto f=ba_install::root().getChildFile("standalone-bpm.txt");f.getParentDirectory().createDirectory();f.replaceWithText(String(v,2));};hostBpmBox.onReturnKey=[this,commitBpm]{commitBpm();hostBpmBox.giveAwayKeyboardFocus();};hostBpmBox.onFocusLost=commitBpm;addAndMakeVisible(hostBpmBox);pianoRollButton.setButtonText("PIANO ROLL");pianoRollButton.onClick=[this]{if(proc.rollWindow){proc.rollWindow->showAgain();return;}auto& p=proc;proc.rollWindow=std::make_unique<ba_roll::RollWindow>(ba_install::root().getChildFile("standalone-roll.txt"),[&p](const MidiMessage& m){p.rollMidi.addMessageToQueue(m);},[&p]{return p.hostBpm.load();},[&p]{return p.midiBase.load();});};addAndMakeVisible(pianoRollButton);exportButton.setButtonText("EXPORT CHOPS");exportButton.setTooltip("Save every chop as WAV and/or MP3");exportButton.onClick=[this]{PopupMenu m;m.addItem(1,"Export all chops as WAV");m.addItem(2,"Export all chops as MP3");m.addItem(3,"Export all chops as WAV + MP3");m.showMenuAsync(PopupMenu::Options().withTargetComponent(&exportButton),[this](int id){if(id<1)return;AudioBuffer<float> a;double rate=44100;std::vector<ba::Chop> chops;String name;if(!proc.exportData(a,rate,chops,name)||chops.empty()){AlertWindow::showMessageBoxAsync(MessageBoxIconType::WarningIcon,"PALM - Export chops","Load a sample and create chops first.");return;}chooser=std::make_unique<FileChooser>("Choose the export folder",File::getSpecialLocation(File::userMusicDirectory));chooser->launchAsync(FileBrowserComponent::openMode|FileBrowserComponent::canSelectDirectories,[a=std::move(a),rate,chops=std::move(chops),name,id](const FileChooser& fc){auto dir=fc.getResult();if(dir==File())return;exportChopsAsync(a,rate,chops,dir,name,id==1||id==3,id==2||id==3);});});};addAndMakeVisible(exportButton);}
+  if(proc.wrapperType==juce::AudioProcessor::wrapperType_Standalone){auto bpmFile=ba_install::root().getChildFile("standalone-bpm.txt");double savedBpm=bpmFile.existsAsFile()?bpmFile.loadFileAsString().getDoubleValue():0.;if(savedBpm>=20.&&savedBpm<=300.)proc.hostBpm.store(savedBpm);hostBpmBox.setFont(TerminalLook::mono(14.f));hostBpmBox.setInputRestrictions(6,"0123456789.");hostBpmBox.setJustification(Justification::centred);hostBpmBox.setTooltip("Standalone project tempo used by SYNC.");hostBpmBox.setText(String(proc.hostBpm.load(),1),false);auto commitBpm=[this]{double v=hostBpmBox.getText().getDoubleValue();if(v<20.||v>300.)v=proc.hostBpm.load();proc.hostBpm.store(v);hostBpmBox.setText(String(v,1),false);auto f=ba_install::root().getChildFile("standalone-bpm.txt");f.getParentDirectory().createDirectory();f.replaceWithText(String(v,2));};hostBpmBox.onReturnKey=[this,commitBpm]{commitBpm();hostBpmBox.giveAwayKeyboardFocus();};hostBpmBox.onFocusLost=commitBpm;addAndMakeVisible(hostBpmBox);pianoRollButton.setButtonText("PIANO ROLL");pianoRollButton.onClick=[this]{rollWin(true);};addAndMakeVisible(pianoRollButton);exportButton.setButtonText("EXPORT");exportButton.setTooltip("Save every chop, or the whole piano roll loop, as WAV and/or MP3");exportButton.onClick=[this]{PopupMenu m;m.addItem(1,"Export all chops as WAV");m.addItem(2,"Export all chops as MP3");m.addItem(3,"Export all chops as WAV + MP3");m.addSeparator();m.addItem(4,"Export piano roll loop as WAV");m.addItem(5,"Export piano roll loop as MP3");m.addItem(6,"Export piano roll loop as WAV + MP3");m.showMenuAsync(PopupMenu::Options().withTargetComponent(&exportButton),[this](int id){if(id<1)return;if(id>=4){auto& w=rollWin(false);proc.exportLoopAsync(id-3,w.notesCopy(),w.barsCount());return;}AudioBuffer<float> a;double rate=44100;std::vector<ba::Chop> chops;String name;if(!proc.exportData(a,rate,chops,name)||chops.empty()){AlertWindow::showMessageBoxAsync(MessageBoxIconType::WarningIcon,"PALM - Export chops","Load a sample and create chops first.");return;}chooser=std::make_unique<FileChooser>("Choose the export folder",File::getSpecialLocation(File::userMusicDirectory));chooser->launchAsync(FileBrowserComponent::openMode|FileBrowserComponent::canSelectDirectories,[a=std::move(a),rate,chops=std::move(chops),name,id](const FileChooser& fc){auto dir=fc.getResult();if(dir==File())return;exportChopsAsync(a,rate,chops,dir,name,id==1||id==3,id==2||id==3);});});};addAndMakeVisible(exportButton);}
   button(mono,"MONO",[this]{proc.edit([](auto&s){s.setMono(!s.state().mono);});});button(snapButton,"SNAP",[this]{proc.edit([](auto&s){s.setSnap(!s.state().snap);});});button(zoomOut,"- ZOOM",[this]{changeZoom(.5);});button(zoomIn,"+ ZOOM",[this]{changeZoom(2);});snapButton.setTooltip("Drag pads freely by default. Shift-drag snaps when SNAP is ON; Alt overrides snap. Ctrl-drag start trims; drag selected end to trim. Ctrl+Shift-click sets first beat.");button(audition,"AUDITION",[this]{if(selected>=0&&selected<(int)snap.state.chops.size())proc.preview=selected;});audition.setTooltip("Play the selected slice. Shift-click a pad to select silently; moving a grid marker never plays audio.");button(stemImport,"AI STEMS",[this]{if(snap.stemBusy)proc.cancelStems();else if(ModifierKeys::getCurrentModifiersRealtime().isShiftDown())chooseStems();else if(proc.engines.running())proc.engines.cancel();else showStemMenu();});stemImport.setTooltip("Choose STEM mode or separate the current sample. Shift-click to import existing WAV stems.");
   button(engineMenu,"ENGINES",[this]{showEngines();});engineMenu.setTooltip("Install or repair the optional AI and video engines; select CPU/GPU mode.");const char* stemNames[]={"VOCALS","MELODY","BASS","DRUMS"};for(int i=0;i<4;++i){button(stemButtons[i],stemNames[i],[this,i]{proc.toggleStem(i,ModifierKeys::getCurrentModifiersRealtime().isShiftDown());});auto& f=stemFaders[i];f.setSliderStyle(Slider::LinearBar);f.setRange(0,150,1);f.setValue(100,dontSendNotification);f.setTextValueSuffix(" %");f.setDoubleClickReturnValue(true,100);f.setName(String(stemNames[i])+" volume");f.setTooltip(String(stemNames[i])+" volume: 0-150%; double-click resets to 100%. Boost can clip.");f.setColour(Slider::trackColourId,Colour(0xff255b25));f.onValueChange=[this,i]{proc.setStemLevel(i,(float)(stemFaders[i].getValue()/100.));};f.setEnabled(false);addAndMakeVisible(f);}
   for(auto t:{"Find","Slicer","Random","Transient","Loop 1 bar","Loop 2 bars","Loop 4 bars","Loop 8 bars"})mode.addItem(t,mode.getNumItems()+1);mode.setSelectedId(1);mode.onChange=[this]{find.setButtonText(mode.getSelectedId()>=5?"FIND LOOPS":"FIND SAMPLES");};addAndMakeVisible(mode);
@@ -1052,7 +1110,7 @@ public:
   addMouseListener(&hostFocusListener,true);
   startTimerHz(48);
  }
- ~Editor() override {removeMouseListener(&hostFocusListener);stopTimer();chooser.reset();setLookAndFeel(nullptr);}
+ ~Editor() override {if(auto* old=listenedTop.getComponent())old->removeKeyListener(&spaceListener);removeMouseListener(&hostFocusListener);stopTimer();chooser.reset();setLookAndFeel(nullptr);}
  bool isInterestedInFileDrag(const StringArray& files) override {return !proc.isImportBusy()&&files.size()==1&&isMediaFile(File(files[0]));}
  void fileDragEnter(const StringArray& files,int,int) override {dropHover=isInterestedInFileDrag(files);repaint();}
  void fileDragExit(const StringArray&) override {dropHover=false;repaint();}
@@ -1175,9 +1233,13 @@ public:
  void mouseUp(const MouseEvent& e)override{if(navDrag){navDrag=false;if(!e.mouseWasDraggedSinceMouseDown()){setFollow(false);proc.seekSource(navTime);}return;}if(dragging&&dragPad>=0){int i=dragPad;double t=dragChop.start,sub=dragStep;if(dragEdge==1||dragEdge==3){double end=dragChop.end;if(std::abs(end-dragOriginal.end)>1e-8||std::abs(t-dragOriginal.start)>1e-8)proc.edit([i,t,end](auto&s){s.setRange(i,t,end);});}else if(std::abs(t-dragOriginal.start)>1e-8)proc.edit([i,t,sub](auto&s){s.moveOnGrid(i,t,sub);});}dragging=false;dragPad=-1;repaint(waveRect);}
 
  bool keyPressed(const KeyPress& k)override{
- if(proc.wrapperType==juce::AudioProcessor::wrapperType_Standalone&&k==KeyPress::spaceKey&&sourcePlay.isEnabled()){sourcePlay.triggerClick();return true;}
+ if(proc.wrapperType==juce::AudioProcessor::wrapperType_Standalone&&k==KeyPress::spaceKey){if(proc.rollWindow&&proc.rollWindow->isPlaying()){proc.rollWindow->togglePlay();return true;}if(sourcePlay.isEnabled()){sourcePlay.triggerClick();return true;}return false;}
  if(k.getKeyCode()==KeyPress::escapeKey&&videoOnly){setVideoOnly(false);return true;}if(k.getModifiers().isCtrlDown()&&(k.getKeyCode()=='Z'||k.getKeyCode()=='z')){proc.edit([&](auto&s){if(k.getModifiers().isShiftDown())s.redo();else s.undo();});return true;}if(k.getModifiers().isCtrlDown()&&(k.getKeyCode()=='Y'||k.getKeyCode()=='y')){proc.edit([](auto&s){s.redo();});return true;}return false;}
+ void parentHierarchyChanged()override{if(proc.wrapperType!=juce::AudioProcessor::wrapperType_Standalone)return;auto* t=getTopLevelComponent();if(t==nullptr||t==this)return;if(listenedTop.getComponent()==t)return;if(auto* old=listenedTop.getComponent())old->removeKeyListener(&spaceListener);t->addKeyListener(&spaceListener);listenedTop=t;}
 private:
+ ba_roll::RollWindow& rollWin(bool show){if(proc.rollWindow){if(show)proc.rollWindow->showAgain();return *proc.rollWindow;}auto& p=proc;proc.rollWindow=std::make_unique<ba_roll::RollWindow>(ba_install::root().getChildFile("standalone-roll.txt"),[&p](const MidiMessage& m){p.rollMidi.addMessageToQueue(m);},[&p]{return p.hostBpm.load();},[&p]{return p.midiBase.load();});proc.rollWindow->onExport=[&p](int fmt,std::vector<ba_roll::Note> n,int bars){p.exportLoopAsync(fmt,std::move(n),bars);};if(!show)proc.rollWindow->setVisible(false);return *proc.rollWindow;}
+ struct SpaceListener final:KeyListener{Editor& o;explicit SpaceListener(Editor& e):o(e){}bool keyPressed(const KeyPress& k,Component*)override{return o.keyPressed(k);}} spaceListener{*this};
+ Component::SafePointer<Component> listenedTop;
  static void configureMouseOnly(Component& c){
   if(dynamic_cast<TextEditor*>(&c)!=nullptr)return;
   c.setWantsKeyboardFocus(false);c.setMouseClickGrabsKeyboardFocus(false);
@@ -1186,6 +1248,8 @@ private:
  // The grid is a mouse-only surface. Return keyboard ownership to the host
  // after a grid gesture, without synthesising transport keys or stealing focus globally.
  void releaseGridKeyboardFocus(){
+  // Standalone keeps keyboard focus so Space can play and pause.
+  if(proc.wrapperType==juce::AudioProcessor::wrapperType_Standalone) return;
   // Do not dismiss active text input or a modal popup.
   if(Component::getCurrentlyModalComponent()!=nullptr) return;
   auto* current=Component::getCurrentlyFocusedComponent();
