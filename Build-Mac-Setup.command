@@ -64,8 +64,8 @@ if [[ ! -f "$ORT/include/onnxruntime_cxx_api.h" ]]; then
  curl -fL --retry 3 "https://github.com/microsoft/onnxruntime/releases/download/v$ORTVER/$ORTNAME.tgz" -o "$BUILD/ort.tgz"
  tar -xzf "$BUILD/ort.tgz" -C "$BUILD"
 fi
-# Use a single native architecture for each setup; deployment floor follows bundled tools.
-TARGET="${PALM_MACOS_TARGET:-15.0}"
+# Use a single native architecture for each setup. Floor = macOS 13.3 (onnxruntime 1.22 minimum; ffmpeg/deno/yt-dlp need 12 or less).
+TARGET="${PALM_MACOS_TARGET:-13.3}"
 cmake -S . -B "$BUILD/plugin" -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="$ARCH" -DCMAKE_OSX_DEPLOYMENT_TARGET="$TARGET" -DBA_BUILD_PLUGIN=ON
 cmake --build "$BUILD/plugin" --config Release --parallel 3
 ctest --test-dir "$BUILD/plugin" -C Release --output-on-failure
@@ -106,33 +106,67 @@ cp THIRD-PARTY-MAC.txt "$ENGINES/"; for f in LICENSE ThirdPartyNotices.txt Priva
 find "$ROOT" -type d -exec chmod 755 {} +
 PKG="$DIST/PALM-Sampling-Engine-$VERSION-macOS-$ARCH.pkg"
 mkdir -p "$BUILD/pkg-scripts"
-cat > "$BUILD/pkg-scripts/preinstall" <<EOF
+# preinstall: readable error dialog instead of a silent "installation failed".
+cat > "$BUILD/preinstall.tmpl" <<'EOF'
 #!/bin/bash
-if [[ \$(/usr/sbin/sysctl -in hw.optional.arm64 2>/dev/null || true) == 1 ]]; then native=arm64; else native=x86_64; fi
-if [[ \$native != "$ARCH" ]]; then echo "Wrong PALM package architecture: use \$native" >&2; exit 1; fi
-major=\$(/usr/bin/sw_vers -productVersion | /usr/bin/cut -d. -f1)
-if [[ \$major -lt 15 ]]; then echo "This PALM build targets macOS 15 or newer" >&2; exit 1; fi
+fail() {
+  echo "$1" >&2
+  u=$(/usr/bin/stat -f%u /dev/console 2>/dev/null || true)
+  if [[ -n $u && $u != 0 ]]; then
+    /bin/launchctl asuser "$u" /usr/bin/osascript -e "display dialog \"$1\" with title \"PALM SAMPLING ENGINE\" buttons {\"OK\"} default button 1 with icon stop" >/dev/null 2>&1 || true
+  fi
+  exit 1
+}
+if [[ $(/usr/sbin/sysctl -in hw.optional.arm64 2>/dev/null || true) == 1 ]]; then native=arm64; else native=x86_64; fi
+# An Intel package runs on Apple Silicon through Rosetta; an Apple Silicon package cannot run on an Intel Mac.
+if [[ $native == x86_64 && "__ARCH__" == arm64 ]]; then fail "This is the Apple Silicon (arm64) package but this Mac has an Intel processor. Please download the x86_64 package."; fi
+ver=$(/usr/bin/sw_vers -productVersion)
+major=${ver%%.*}; rest=${ver#*.}; minor=${rest%%.*}
+if (( major < 13 || (major == 13 && minor < 3) )); then fail "PALM SAMPLING ENGINE needs macOS 13.3 or newer. This Mac runs macOS $ver."; fi
 exit 0
 EOF
+sed "s/__ARCH__/$ARCH/" "$BUILD/preinstall.tmpl" > "$BUILD/pkg-scripts/preinstall"
 chmod 755 "$BUILD/pkg-scripts/preinstall"
-if [[ -n ${PALM_INSTALLER_SIGN_ID:-} ]]; then
- pkgbuild --root "$ROOT" --scripts "$BUILD/pkg-scripts" --install-location / --identifier com.baaudio.palm.mac."$ARCH" --version "$VERSION" --ownership recommended --sign "$PALM_INSTALLER_SIGN_ID" "$PKG"
-else
- pkgbuild --root "$ROOT" --scripts "$BUILD/pkg-scripts" --install-location / --identifier com.baaudio.palm.mac."$ARCH" --version "$VERSION" --ownership recommended "$PKG"
-fi
+bash -n "$BUILD/pkg-scripts/preinstall"
+# Build a component package whose bundles are NOT relocatable (otherwise Installer may "relocate" onto another copy of the app found on disk and fail).
+make_pkg() { # root identifier output
+  local root="$1" ident="$2" out="$3" plist="$BUILD/$(basename "$out").components.plist"
+  pkgbuild --analyze --root "$root" "$plist" >/dev/null
+  python3 - "$plist" <<'PY'
+import plistlib, sys
+p = sys.argv[1]
+d = plistlib.load(open(p, 'rb'))
+for b in d:
+    b['BundleIsRelocatable'] = False
+    b['BundleIsVersionChecked'] = False
+    b['BundleHasStrictIdentifier'] = False
+plistlib.dump(d, open(p, 'wb'))
+PY
+  if [[ -n ${PALM_INSTALLER_SIGN_ID:-} ]]; then
+    pkgbuild --root "$root" --component-plist "$plist" --scripts "$BUILD/pkg-scripts" --install-location / --identifier "$ident" --version "$VERSION" --ownership recommended --sign "$PALM_INSTALLER_SIGN_ID" "$out"
+  else
+    pkgbuild --root "$root" --component-plist "$plist" --scripts "$BUILD/pkg-scripts" --install-location / --identifier "$ident" --version "$VERSION" --ownership recommended "$out"
+  fi
+}
+make_pkg "$ROOT" com.baaudio.palm.mac."$ARCH" "$PKG"
 # Dedicated standalone package: app + shared engines, no VST3/AU plugins.
 SPKG="$DIST/PALM-Standalone-$VERSION-macOS-$ARCH.pkg"; SROOT="$BUILD/standalone-root"
 rm -rf "$SROOT"; mkdir -p "$SROOT/Applications" "$SROOT/Library/Application Support"
 ditto "$ROOT/Applications/PALM SAMPLING ENGINE.app" "$SROOT/Applications/PALM SAMPLING ENGINE.app"
 ditto "$ROOT/Library/Application Support/PALM Sampling Engine" "$SROOT/Library/Application Support/PALM Sampling Engine"
 find "$SROOT" -type d -exec chmod 755 {} +
-if [[ -n ${PALM_INSTALLER_SIGN_ID:-} ]]; then
- pkgbuild --root "$SROOT" --scripts "$BUILD/pkg-scripts" --install-location / --identifier com.baaudio.palm.standalone.mac."$ARCH" --version "$VERSION" --ownership recommended --sign "$PALM_INSTALLER_SIGN_ID" "$SPKG"
-else
- pkgbuild --root "$SROOT" --scripts "$BUILD/pkg-scripts" --install-location / --identifier com.baaudio.palm.standalone.mac."$ARCH" --version "$VERSION" --ownership recommended "$SPKG"
-fi
+make_pkg "$SROOT" com.baaudio.palm.standalone.mac."$ARCH" "$SPKG"
 if [[ -n ${PALM_NOTARY_PROFILE:-} ]]; then xcrun notarytool submit "$SPKG" --keychain-profile "$PALM_NOTARY_PROFILE" --wait; xcrun stapler staple "$SPKG"; fi
 printf '\nStandalone setup created: %s\n' "$SPKG"
 if [[ -n ${PALM_NOTARY_PROFILE:-} ]]; then xcrun notarytool submit "$PKG" --keychain-profile "$PALM_NOTARY_PROFILE" --wait; xcrun stapler staple "$PKG"; xcrun stapler validate "$PKG"; fi
 pkgutil --check-signature "$PKG" || true
 printf '\nSetup created: %s\n' "$PKG"
+# On GitHub Actions only: really install both packages on the runner, so a broken installer fails the build instead of reaching users.
+if [[ ${CI:-} == true || ${GITHUB_ACTIONS:-} == true ]]; then
+ for p in "$SPKG" "$PKG"; do echo "=== install test: $p ==="; sudo -n installer -pkg "$p" -target / -verbose; done
+ ENG="/Library/Application Support/PALM Sampling Engine/Engines/$ARCH"
+ [[ -d "/Applications/PALM SAMPLING ENGINE.app" && -d "/Library/Audio/Plug-Ins/VST3/PALM SAMPLING ENGINE.vst3" && -d "/Library/Audio/Plug-Ins/Components/PALM SAMPLING ENGINE.component" ]]
+ [[ -x "$ENG/video/ffmpeg" && -x "$ENG/ai/ba_stems_native" ]]
+ "$ENG/video/ffmpeg" -version | head -1
+ echo "Install test passed."
+fi
